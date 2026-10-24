@@ -1,6 +1,8 @@
 import sys
 import os
+import shutil
 import argparse
+from prompt_toolkit.formatted_text import HTML
 from rich.console import Console
 
 from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS
@@ -17,6 +19,31 @@ from ui import (
     UIStreamHandler,
     console
 )
+
+def make_toolbar(agent: Agent):
+    def toolbar():
+        try:
+            cols = shutil.get_terminal_size().columns
+            left = f" {agent.workspace} "
+            curr_model = agent.router.current_model
+            if curr_model == "auto":
+                model_name = "auto (Groq/Nvidia)"
+            else:
+                model_name = curr_model.split("/")[-1]
+
+            grl = TRACKER.data.get("groq_rate_limits", {})
+            rem_req = grl.get("remaining_requests", 1000)
+            right = f" {model_name} | {rem_req} req "
+
+            padding = max(1, cols - len(left) - len(right) - 2)
+            return HTML(
+                f'<style bg="#181818" fg="#888888">{left}</style>'
+                f'<style bg="#181818">{" " * padding}</style>'
+                f'<style bg="#181818" fg="#00f0ff"><b>{right}</b></style>'
+            )
+        except Exception:
+            return ""
+    return toolbar
 
 def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     """Returns True if the command handled was /exit or /quit."""
@@ -47,19 +74,19 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         console.clear()
         agent.reset_session()
         print_banner(agent.router.current_model, agent.workspace)
-        console.print("[green]Session reset and screen cleared.[/green]")
+        console.print("[green]Session reset and screen cleared.[/green]\n")
     else:
         console.print(f"[red]Unknown slash command: {cmd}[/red]. Type /help for available commands.")
     return False
 
 def run_interactive(agent: Agent):
-    session = create_prompt_session()
+    session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent))
     print_banner(agent.router.current_model, agent.workspace)
 
     while True:
         try:
-            # Antigravity CLI Prompt Style
-            user_input = session.prompt("\n❯ ").strip()
+            # Clean prompt, no redundant blank lines
+            user_input = session.prompt("❯ ").strip()
             if not user_input:
                 continue
 
@@ -73,7 +100,7 @@ def run_interactive(agent: Agent):
             # Run agent turn
             handler = UIStreamHandler()
             try:
-                _, resolved_model, duration, tokens = agent.run_turn(
+                agent.run_turn(
                     user_input=user_input,
                     on_content=handler.on_content,
                     on_reasoning=handler.on_reasoning,
@@ -81,11 +108,13 @@ def run_interactive(agent: Agent):
                     on_tool_finish=handler.on_tool_finish,
                     on_route_selected=handler.on_route_selected
                 )
-                handler.print_turn_metrics(resolved_model, duration, tokens)
+                handler.finish_turn()
             except KeyboardInterrupt:
-                console.print("\n[yellow][Turn interrupted by user][/yellow]")
+                handler.stop_live()
+                console.print("\n[yellow][Turn interrupted by user][/yellow]\n")
             except Exception as e:
-                console.print(f"\n[bold red]Error during turn:[/bold red] {e}")
+                handler.stop_live()
+                console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
 
         except (KeyboardInterrupt, EOFError):
             console.print("\n[dim]Session closed.[/dim]")
@@ -98,7 +127,7 @@ def run_print_mode(agent: Agent, prompt: str):
 
     handler = UIStreamHandler()
     try:
-        _, resolved_model, duration, tokens = agent.run_turn(
+        agent.run_turn(
             user_input=prompt,
             on_content=handler.on_content,
             on_reasoning=handler.on_reasoning,
@@ -106,8 +135,9 @@ def run_print_mode(agent: Agent, prompt: str):
             on_tool_finish=handler.on_tool_finish,
             on_route_selected=handler.on_route_selected
         )
-        handler.print_turn_metrics(resolved_model, duration, tokens)
+        handler.finish_turn()
     except Exception as e:
+        handler.stop_live()
         console.print(f"[bold red]Error:[/bold red] {e}")
         sys.exit(1)
 

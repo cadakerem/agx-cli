@@ -6,7 +6,6 @@ from openai import OpenAI
 from config import PROVIDERS, LOG_FILE, VERIFIED_CODING_MODELS, DEFAULT_MODEL
 from usage import TRACKER
 
-# Configure logger
 logger = logging.getLogger("agx_router")
 logger.setLevel(logging.DEBUG)
 file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
@@ -14,28 +13,19 @@ file_handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] %(mes
 logger.addHandler(file_handler)
 
 CODING_PATTERNS = [
-    r"\b(kod|yaz|refactor|debug|hata|fix|bug|test|fonksiyon|function|class|method)\b",
-    r"\b(script|def\s+|import\s+|dosya|file|write_file|edit_file|read_file|run_command)\b",
-    r"\b(algoritma|algorithm|database|veritabanı|sql|query|api|endpoint|architecture|mimari)\b",
-    r"\b(regex|powershell|bash|sh|cmd|curl|npm|pip|pnpm|cargo|git|commit|pull|push)\b",
-    r"```[a-zA-Z0-9_-]*\n",
+    r"(kod|yaz|refactor|debug|hata|fix|bug|test|fonksiyon|function|class|method)",
+    r"(script|def\s+|import\s+|dosya|file|read_file|write_file|edit_file|run_command|list_dir|listele|dizin)",
+    r"(algoritma|algorithm|database|veritaban|sql|query|api|endpoint|architecture|mimari)",
+    r"(regex|powershell|bash|sh|cmd|curl|npm|pip|pnpm|cargo|git|commit|pull|push)",
+    r"```",
     r"(\{|\}|\=\>|===|!==|def\s+\w+\(|class\s+\w+:)"
 ]
 
 def classify_intent(prompt: str) -> Tuple[str, str]:
-    """
-    Intelligently routes task based on intent:
-    Heavy Coding -> Nvidia Nemotron-3 Ultra 550B
-    Fast Chat / General Q&A -> Groq GPT-OSS 120B
-    """
     prompt_lower = prompt.lower()
-    
-    # Check for coding patterns
     for pat in CODING_PATTERNS:
         if re.search(pat, prompt_lower):
-            return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Coding / Architecture (Nvidia 550B)"
-    
-    # Default to fast chat on Groq
+            return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Coding / Tools (Nvidia 550B)"
     return "openai/gpt-oss-120b", "Fast Chat & Reasoning (Groq 120B LPU)"
 
 class RouterError(Exception):
@@ -55,7 +45,7 @@ class LLMRouter:
                     self.clients[provider_name] = OpenAI(
                         base_url=cfg["base_url"],
                         api_key=api_key,
-                        timeout=90.0,
+                        timeout=35.0,
                         max_retries=1
                     )
                     logger.info(f"Initialized client for provider: {provider_name}")
@@ -82,11 +72,6 @@ class LLMRouter:
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None
     ) -> Tuple[str, List[Dict[str, Any]], str]:
-        """
-        Streams completion from the active model or fallback.
-        Returns (full_content, list_of_tool_calls, resolved_model_id).
-        """
-        # Extract last user prompt for intent classification if in auto mode
         last_user_prompt = ""
         for m in reversed(messages):
             if m.get("role") == "user":
@@ -101,7 +86,6 @@ class LLMRouter:
             primary_model = self.current_model
 
         candidate_models = [primary_model]
-        # Fallbacks
         for m in VERIFIED_CODING_MODELS:
             if m["id"] not in candidate_models:
                 candidate_models.append(m["id"])
@@ -137,10 +121,8 @@ class LLMRouter:
                 if extra_body:
                     kwargs["extra_body"] = extra_body
 
-                # Use with_raw_response to intercept rate limit headers from Groq
                 raw_response = client.chat.completions.with_raw_response.create(**kwargs)
                 
-                # Update live rate limits if provider is Groq
                 if provider == "groq":
                     TRACKER.update_groq_headers(dict(raw_response.headers))
 
@@ -151,20 +133,17 @@ class LLMRouter:
                         continue
                     delta = chunk.choices[0].delta
 
-                    # Reasoning (Nemotron / DeepSeek R1 / Groq GPT-OSS)
                     reasoning_chunk = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                     if reasoning_chunk:
                         full_reasoning += reasoning_chunk
                         if on_reasoning:
                             on_reasoning(reasoning_chunk)
 
-                    # Content
                     if delta.content:
                         full_content += delta.content
                         if on_content:
                             on_content(delta.content)
 
-                    # Tool Calls accumulation
                     if delta.tool_calls:
                         for tc_chunk in delta.tool_calls:
                             idx = tc_chunk.index
@@ -183,7 +162,6 @@ class LLMRouter:
                             if tc_chunk.function and tc_chunk.function.arguments:
                                 tool_calls_map[idx]["arguments"] += tc_chunk.function.arguments
 
-                # Process tool calls
                 final_tool_calls = []
                 for idx in sorted(tool_calls_map.keys()):
                     item = tool_calls_map[idx]
@@ -197,7 +175,6 @@ class LLMRouter:
                         "arguments": args
                     })
 
-                # Estimate tokens and record usage
                 est_tokens = max(1, (len(last_user_prompt) + len(full_content) + len(full_reasoning)) // 4)
                 TRACKER.record_usage(provider, est_tokens)
 

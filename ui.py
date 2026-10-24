@@ -2,27 +2,27 @@ import os
 import sys
 import time
 import re
-from datetime import datetime
-from typing import Optional
+import shutil
+from typing import Optional, Callable
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.markdown import Markdown
 from rich.text import Text
-from rich.box import ROUNDED, MINIMAL
+from rich.box import ROUNDED
 from rich.live import Live
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.styles import Style
 
 from config import HISTORY_FILE, VERIFIED_CODING_MODELS
 from symlinks import load_skills, get_system_rules
 from usage import TRACKER
-from pacer import SmoothPacer
 
-# Always enforce UTF-8 on Windows Console
+# Ensure UTF-8 on Windows Console
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 if hasattr(sys.stderr, 'reconfigure'):
@@ -44,8 +44,8 @@ SLASH_COMMANDS = [
 
 class SlashCompleter(Completer):
     """
-    STRICT COMPLETER: Only triggers when the user explicitly starts typing with '/'.
-    Prevents the annoying autocomplete box from popping up during normal typing or chat.
+    Only activates when the user explicitly starts typing with '/'.
+    Never pops up during normal chat or code entry.
     """
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
@@ -56,15 +56,7 @@ class SlashCompleter(Completer):
 
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
-    skills_count = len(skills)
-    
-    console.print()
-    console.print("[bold cyan]▲ Antigravity-X (agy-free)[/bold cyan] [dim]•[/dim] [bold white]Local & Cloud Autonomous Coding Assistant[/bold white]")
-    console.print(f"[dim]• Active Routing :[/dim] [bold green]{active_model}[/bold green] [dim](Smart Intent Router: Nvidia 550B & Groq 120B)[/dim]")
-    console.print(f"[dim]• Workspace      :[/dim] [white]{workspace}[/white]")
-    console.print(f"[dim]• Symlinks       :[/dim] [cyan]{skills_count} Obsidian Skills[/cyan] [dim]•[/dim] [yellow]AI-Brain/Rules.md[/yellow] [green]Linked[/green]")
-    console.print("[dim]• Type[/dim] [bold yellow]/help[/bold yellow] [dim]for commands,[/dim] [bold yellow]/usage[/bold yellow] [dim]for live rate limits,[/dim] [bold yellow]/exit[/bold yellow] [dim]to quit[/dim]")
-    console.print("[dim]─────────────────────────────────────────────────────────────────────────────────────────[/dim]")
+    console.print(f"[bold cyan]▲ Antigravity-X[/bold cyan] [dim](agy-free) • {len(skills)} skills • AI-Brain active • Type /help[/dim]\n")
 
 def print_help():
     table = Table(title="[bold cyan]Antigravity-X Slash Commands[/bold cyan]", box=ROUNDED, border_style="cyan")
@@ -102,7 +94,7 @@ def print_models(current_model: str):
             f"{m['speed']} • {', '.join(m['features'][:2])}"
         )
     console.print(table)
-    console.print("[dim]Tip: Use '/model auto' for intelligent task-based routing, or '/model <id>' to pin a model.[/dim]")
+    console.print("[dim]Tip: Use '/model auto' for task-based routing, or '/model <id>' to pin a model.[/dim]")
 
 def print_skills():
     skills = load_skills()
@@ -131,18 +123,18 @@ class UIStreamHandler:
         self.in_reasoning = False
         self.tool_start_time = 0
         self.live: Optional[Live] = None
-        self.pacer = SmoothPacer(target_stream=sys.stdout)
 
     def on_route_selected(self, model_id: str, reason: str):
-        provider = "NVIDIA NIM" if "nvidia" in model_id.lower() else "GROQ LPU"
-        console.print(f"\n[dim cyan]⚡ [Smart Router][/dim cyan] [dim white]{reason} ➔ [/dim white][bold cyan]{model_id}[/bold cyan] [dim]({provider})[/dim]")
+        # Subtle inline route indicator
+        provider = "Nvidia" if "nvidia" in model_id.lower() else "Groq"
+        model_short = model_id.split("/")[-1]
+        console.print(f"[dim cyan]➔ {provider} ({model_short})[/dim cyan]")
 
     def on_reasoning(self, chunk: str):
         if not self.in_reasoning:
             self.in_reasoning = True
             console.print("\n[dim cyan]╭─ Thinking ───────────────────────────────────────────╮[/dim cyan]")
         
-        # Normalize any combining keycap characters
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         sys.stderr.write(f"\033[90m{clean_chunk}\033[0m")
         sys.stderr.flush()
@@ -154,11 +146,10 @@ class UIStreamHandler:
             sys.stderr.write("\n\033[90m╰──────────────────────────────────────────────────────╯\033[0m\n\n")
             sys.stderr.flush()
 
-        # Sanitize any compound emoji keycaps that glitch Windows fonts
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.content_buffer += clean_chunk
 
-        # Start live markdown container if not started
+        # Render real-time markdown with bold headers and syntax highlighting
         if self.live is None:
             self.live = Live(
                 Markdown(self.content_buffer, code_theme="monokai"),
@@ -184,35 +175,33 @@ class UIStreamHandler:
         self.tool_start_time = time.time()
         import json
         args_str = json.dumps(args, ensure_ascii=False)
-        if len(args_str) > 100:
-            args_str = args_str[:97] + "..."
-        console.print(f"\n[bold yellow]⚡ [Tool Call][/bold yellow] [bold cyan]{name}[/bold cyan] [dim]{args_str}[/dim]")
+        if len(args_str) > 80:
+            args_str = args_str[:77] + "..."
+        # Antigravity CLI style tool execution line
+        console.print(f"[yellow]⚡ Running tool:[/yellow] [bold cyan]{name}[/bold cyan] [dim]{args_str}[/dim]")
 
     def on_tool_finish(self, name: str, result: str):
         duration = time.time() - self.tool_start_time
         lines = result.strip().splitlines()
         first_line = lines[0] if lines else "Empty output"
-        if len(first_line) > 80:
-            first_line = first_line[:77] + "..."
-        summary = f"({len(lines)} lines, {duration:.2f}s) -> {first_line}"
-        console.print(f"  [bold green]✔[/bold green] [dim]{name} finished: {summary}[/dim]\n")
+        if len(first_line) > 70:
+            first_line = first_line[:67] + "..."
+        console.print(f"[green]✔ Done:[/green] [dim]{name} ({duration:.2f}s) -> {first_line}[/dim]\n")
 
-    def print_turn_metrics(self, model_id: str, duration: float, tokens: int):
+    def finish_turn(self):
         self.stop_live()
-        now_str = datetime.now().strftime("%H:%M:%S")
-        provider = "Nvidia Cloud" if "nvidia" in model_id.lower() else "Groq LPU"
-        console.print(
-            f"\n[dim]⚡ Cooked in {duration:.1f}s • ~{tokens} tokens ({provider} • {model_id.split('/')[-1]}) • done {now_str}[/dim]\n"
-        )
+        # Clean spacing, NO redundant message-end status spam
+        console.print()
 
-def create_prompt_session() -> PromptSession:
-    # Uses STRICT SlashCompleter: never triggers on normal text
+def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> PromptSession:
     style = Style.from_dict({
         "prompt": "bold #00f0ff",
+        "bottom-toolbar": "bg:#181818 #777777",
     })
     return PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
         completer=SlashCompleter(),
+        bottom_toolbar=get_bottom_toolbar,
         style=style
     )

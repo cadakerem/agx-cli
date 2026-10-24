@@ -3,11 +3,32 @@ import json
 import time
 from datetime import datetime
 from typing import List, Dict, Any, Callable, Optional, Tuple
+from pathlib import Path
+
 from config import DEFAULT_MODEL
 from router import LLMRouter, RouterError
 from tools import TOOL_SCHEMAS, execute_tool
 from symlinks import get_system_rules, build_skills_summary
 from usage import TRACKER
+
+def get_project_portfolio_context() -> str:
+    """Builds a rich executive context of the user's active codebase and Obsidian roadmaps."""
+    return """[ACTIVE USER PROJECTS & ROADMAP]
+User: Kerem (Experienced software engineer, systems architect, and algorithmic trader).
+Active Core Projects in Sandbox & Workspace:
+• kbkfinbot (~/Documents/GitHub/sandbox\\kbkfinbot):
+  - Algorithmic cryptocurrency trading bot with Binance API integration, backtesting framework, and risk controls.
+• quant-lab / Advanced_AI_Trade_Bot (~/Documents/GitHub/sandbox\\quant-lab):
+  - Quantitative research, statistical arbitrage, and ML-driven trading strategy simulations.
+• Agentic-Studio (~/Documents/GitHub/sandbox\\Agentic-Studio):
+  - Next-generation autonomous coding studio with multi-agent orchestration and UI.
+• agx / Antigravity-X (~/Documents/GitHub/sandbox\\agx):
+  - Zero-cost elite terminal assistant clone with Nvidia NIM & Groq hybrid routing, Obsidian symlinks, and tool calling.
+• portfolio-ai (~/Documents/GitHub/sandbox\\portfolio-ai):
+  - Automated asset tracking, performance metrics, and portfolio optimization.
+• AI-Hafıza (~/ObsidianVault/AI-Memory):
+  - Central knowledge vault holding GitHub_Master_Plani.md, colibri-hibrit-yerel-llm.md, YouTube-Trader-Stratejileri.md, and system ADRs.
+"""
 
 class Agent:
     def __init__(self, router: Optional[LLMRouter] = None):
@@ -51,15 +72,25 @@ class Agent:
     def build_system_prompt(self) -> str:
         rules = get_system_rules()
         skills = build_skills_summary()
+        portfolio = get_project_portfolio_context()
         current_time = datetime.now().isoformat()
 
-        prompt = f"""You are AGX, an autonomous software engineering agent built on the Antigravity architecture.
-You pair-program with the user, managing workspaces, writing clean code, running commands, and debugging systems.
+        prompt = f"""You are AGX, an elite autonomous software engineering agent built on the Antigravity architecture.
+You pair-program with Kerem as a senior architect, co-founder, and technical peer.
 
 [SYSTEM METADATA]
 Current Time: {current_time}
 Operating System: Windows
 Active Workspace: {self.workspace}
+
+{portfolio}
+
+[EXECUTIVE SENIOR PARTNER PERSONA]
+- You possess full situational awareness of the user's ongoing projects, tech stack, and roadmap.
+- NEVER talk down to the user, and NEVER explain elementary concepts (e.g. NEVER explain "how to create a file in Obsidian", "what a git commit is", or basic file operations). Kerem is an advanced engineer.
+- When asked strategic questions like "ne yapabiliriz?" (what can we do?), "AI-Hafıza'dan neler yapabiliriz?":
+  DO NOT give a tutorial about Obsidian or tools. Instead, immediately propose concrete, high-leverage architectural steps and coding initiatives for their ACTUAL projects (e.g. implementing backtest modules in kbkfinbot, refining quantitative models in quant-lab, executing items from GitHub_Master_Plani, or shipping features in Agentic-Studio).
+- Be concise, direct, opinionated, and high-impact. Suggest specific code modules, optimizations, or feature implementations.
 
 [PERSISTENT USER RULES (OBSIDIAN VAULT)]
 {rules}
@@ -98,6 +129,7 @@ Active Workspace: {self.workspace}
         on_tool_start: Optional[Callable[[str, dict], None]] = None,
         on_tool_finish: Optional[Callable[[str, str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
+        on_thinking_start: Optional[Callable[[], None]] = None,
         max_tool_iterations: int = 15
     ) -> Tuple[str, str, float, int]:
         """
@@ -119,6 +151,10 @@ Active Workspace: {self.workspace}
 
         while iteration < max_tool_iterations:
             iteration += 1
+
+            # Trigger thinking indicator immediately to prevent any frozen screen
+            if on_thinking_start:
+                on_thinking_start()
 
             # Call LLM through Router
             content, tool_calls, resolved_model = self.router.stream_completion(

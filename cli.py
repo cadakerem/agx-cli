@@ -37,9 +37,9 @@ def make_toolbar(agent: Agent):
                 f'<style fg="#555555">{line}</style>\n'
                 f'{" " * padding}'
                 f'<style fg="#00d75f">{mode_label}</style>'
-                f'<style fg="#666666"> · </style>'
+                f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{model_label}</style>'
-                f'<style fg="#666666"> · </style>'
+                f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{quota_label}</style>'
             )
         except Exception:
@@ -112,7 +112,8 @@ def run_interactive(agent: Agent):
                     on_reasoning=handler.on_reasoning,
                     on_tool_start=handler.on_tool_start,
                     on_tool_finish=handler.on_tool_finish,
-                    on_route_selected=handler.on_route_selected
+                    on_route_selected=handler.on_route_selected,
+                    on_thinking_start=handler.start_thinking
                 )
                 handler.finish_turn()
             except KeyboardInterrupt:
@@ -139,7 +140,8 @@ def run_print_mode(agent: Agent, prompt: str):
             on_reasoning=handler.on_reasoning,
             on_tool_start=handler.on_tool_start,
             on_tool_finish=handler.on_tool_finish,
-            on_route_selected=handler.on_route_selected
+            on_route_selected=handler.on_route_selected,
+            on_thinking_start=handler.start_thinking
         )
         handler.finish_turn()
     except Exception as e:

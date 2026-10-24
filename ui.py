@@ -18,11 +18,12 @@ from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.styles import Style
+from prompt_toolkit.filters import to_filter
 
 from config import HISTORY_FILE, VERIFIED_CODING_MODELS
 from symlinks import load_skills, get_system_rules
 from usage import TRACKER
-from pacer import SmoothPacer
+from pacer import MarkdownStreamer
 
 # Ensure UTF-8 on Windows Console
 if hasattr(sys.stdout, 'reconfigure'):
@@ -128,19 +129,55 @@ class UIStreamHandler:
         self.current_tool_detail: str = ""
         
         self.thinking_live: Optional[Live] = None
-        self.tool_live: Optional[Live] = None
-        self.generating_live: Optional[Live] = None
+        self.thinking_stop_event = threading.Event()
+        self.thinking_thread: Optional[threading.Thread] = None
         
+        self.tool_live: Optional[Live] = None
         self.tool_stop_event = threading.Event()
         self.tool_thread: Optional[threading.Thread] = None
         
-        self.pacer = SmoothPacer()
+        self.streamer = MarkdownStreamer(console)
 
     def on_route_selected(self, model_id: str, reason: str):
         # Model is shown on the bottom status toolbar; keep terminal stream clean
         pass
 
+    def start_thinking(self):
+        """Called immediately when router initiates inference to prevent any frozen screen."""
+        self.thought_start_time = time.time()
+        self.thinking_stop_event.clear()
+        
+        # Initial transient thinking indicator with live ticker
+        self.thinking_live = Live(
+            Text.from_markup("[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim](0.0s)[/dim]"),
+            console=console,
+            refresh_per_second=10,
+            transient=True
+        )
+        self.thinking_live.start()
+
+        def ticker():
+            while not self.thinking_stop_event.is_set():
+                if self.thought_start_time and not self.reasoning_buffer:
+                    elapsed = time.time() - self.thought_start_time
+                    if self.thinking_live:
+                        try:
+                            self.thinking_live.update(
+                                Text.from_markup(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim]({elapsed:.1f}s)[/dim]")
+                            )
+                        except Exception:
+                            pass
+                time.sleep(0.1)
+
+        self.thinking_thread = threading.Thread(target=ticker, daemon=True)
+        self.thinking_thread.start()
+
     def _flush_thought(self):
+        self.thinking_stop_event.set()
+        if self.thinking_thread:
+            self.thinking_thread.join(timeout=0.2)
+            self.thinking_thread = None
+
         if self.thinking_live is not None:
             try:
                 self.thinking_live.stop()
@@ -148,28 +185,16 @@ class UIStreamHandler:
                 pass
             self.thinking_live = None
 
-        if self.thought_start_time is not None and self.reasoning_buffer.strip():
+        if self.thought_start_time is not None:
             duration = max(0.1, time.time() - self.thought_start_time)
             console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
             self.reasoning_buffer = ""
             self.thought_start_time = None
 
-    def _stop_generating(self):
-        if self.generating_live is not None:
-            try:
-                self.generating_live.stop()
-            except Exception:
-                pass
-            self.generating_live = None
-
     def on_reasoning(self, chunk: str):
-        self._stop_generating()
-        if self.thought_start_time is None:
-            self.thought_start_time = time.time()
-
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.reasoning_buffer += clean_chunk
-        
+
         panel = Panel(
             Text(self.reasoning_buffer, style="dim white"),
             title="[dim cyan]Thinking[/dim cyan]",
@@ -193,15 +218,13 @@ class UIStreamHandler:
     def on_content(self, chunk: str):
         # The thinking panel MUST vanish the moment real content starts streaming
         self._flush_thought()
-        self._stop_generating()
 
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.content_buffer += clean_chunk
-        self.pacer.write_smooth(clean_chunk)
+        self.streamer.write_chunk(clean_chunk)
 
     def on_tool_start(self, name: str, args: dict):
         self._flush_thought()
-        self._stop_generating()
 
         self.tool_start_time = time.time()
         self.current_tool_name = name
@@ -273,9 +296,6 @@ class UIStreamHandler:
         duration = max(0.1, time.time() - self.tool_start_time)
         detail = self.current_tool_detail
 
-        # Format finished verb and dot color:
-        # Red dot for Ran (executed commands)
-        # Green dot for Explored / Edited / Wrote
         if name == "run_command":
             dot_color = "bold red"
             verb = "Ran"
@@ -302,7 +322,6 @@ class UIStreamHandler:
 
     def finish_turn(self):
         self._flush_thought()
-        self._stop_generating()
         
         self.tool_stop_event.set()
         if self.tool_thread:
@@ -316,18 +335,30 @@ class UIStreamHandler:
                 pass
             self.tool_live = None
 
-        sys.stdout.write("\n\n")
+        self.streamer.flush()
+        sys.stdout.write("\n")
         sys.stdout.flush()
 
 def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> PromptSession:
+    # Explicit noreverse prevents white background strip on Windows terminal
     style = Style.from_dict({
         "prompt": "bold #00d7ff",
-        "bottom-toolbar": "bg:default default",
+        "bottom-toolbar": "noreverse bg:default fg:default",
+        "bottom-toolbar.text": "noreverse bg:default fg:default",
     })
-    return PromptSession(
+    session = PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
         completer=SlashCompleter(),
         bottom_toolbar=get_bottom_toolbar,
         style=style
     )
+    # Prevent default buffer window from expanding to the full terminal height,
+    # ensuring the toolbar sits snugly inline right under the prompt!
+    try:
+        win = session.layout.container.children[0].content.children[1].content
+        win.dont_extend_height = to_filter(True)
+    except Exception:
+        pass
+
+    return session

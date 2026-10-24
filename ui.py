@@ -3,6 +3,7 @@ import sys
 import time
 import re
 import shutil
+import threading
 from typing import Optional, Callable
 from rich.console import Console
 from rich.panel import Panel
@@ -29,7 +30,7 @@ if hasattr(sys.stdout, 'reconfigure'):
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
 
-console = Console(color_system="auto")
+console = Console(color_system="auto", legacy_windows=False)
 
 SLASH_COMMANDS = [
     "/help",
@@ -121,15 +122,51 @@ class UIStreamHandler:
     def __init__(self):
         self.reasoning_buffer = ""
         self.content_buffer = ""
-        self.tool_start_time = 0
+        self.thought_start_time: Optional[float] = None
+        self.tool_start_time: float = 0
+        self.current_tool_name: str = ""
+        self.current_tool_detail: str = ""
+        
         self.thinking_live: Optional[Live] = None
+        self.tool_live: Optional[Live] = None
+        self.generating_live: Optional[Live] = None
+        
+        self.tool_stop_event = threading.Event()
+        self.tool_thread: Optional[threading.Thread] = None
+        
         self.pacer = SmoothPacer()
 
     def on_route_selected(self, model_id: str, reason: str):
         # Model is shown on the bottom status toolbar; keep terminal stream clean
         pass
 
+    def _flush_thought(self):
+        if self.thinking_live is not None:
+            try:
+                self.thinking_live.stop()
+            except Exception:
+                pass
+            self.thinking_live = None
+
+        if self.thought_start_time is not None and self.reasoning_buffer.strip():
+            duration = max(0.1, time.time() - self.thought_start_time)
+            console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
+            self.reasoning_buffer = ""
+            self.thought_start_time = None
+
+    def _stop_generating(self):
+        if self.generating_live is not None:
+            try:
+                self.generating_live.stop()
+            except Exception:
+                pass
+            self.generating_live = None
+
     def on_reasoning(self, chunk: str):
+        self._stop_generating()
+        if self.thought_start_time is None:
+            self.thought_start_time = time.time()
+
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.reasoning_buffer += clean_chunk
         
@@ -155,47 +192,129 @@ class UIStreamHandler:
 
     def on_content(self, chunk: str):
         # The thinking panel MUST vanish the moment real content starts streaming
-        if self.thinking_live is not None:
-            try:
-                self.thinking_live.stop()
-            except Exception:
-                pass
-            self.thinking_live = None
+        self._flush_thought()
+        self._stop_generating()
 
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.content_buffer += clean_chunk
         self.pacer.write_smooth(clean_chunk)
 
     def on_tool_start(self, name: str, args: dict):
-        if self.thinking_live is not None:
-            try:
-                self.thinking_live.stop()
-            except Exception:
-                pass
-            self.thinking_live = None
+        self._flush_thought()
+        self._stop_generating()
 
         self.tool_start_time = time.time()
-        import json
-        args_str = json.dumps(args, ensure_ascii=False)
-        if len(args_str) > 70:
-            args_str = args_str[:67] + "..."
-        console.print(f"[dim cyan]⚡ [tool] {name}[/dim cyan] [dim]{args_str}[/dim]")
+        self.current_tool_name = name
+
+        # Map to authentic Antigravity action verbs and details
+        if name == "run_command":
+            verb = "Running"
+            raw_detail = args.get("command", "")
+        elif name == "read_file":
+            verb = "Reading file"
+            raw_detail = args.get("path", "")
+        elif name == "list_dir":
+            verb = "Listing"
+            raw_detail = args.get("path", "")
+        elif name == "write_file":
+            verb = "Writing"
+            raw_detail = args.get("path", "")
+        elif name == "edit_file":
+            verb = "Editing"
+            raw_detail = args.get("path", "")
+        else:
+            verb = "Running"
+            raw_detail = name
+
+        short_detail = raw_detail.strip().replace("\n", " ")
+        if len(short_detail) > 75:
+            short_detail = short_detail[:72] + "..."
+        self.current_tool_detail = short_detail
+
+        self.tool_stop_event.clear()
+
+        # Display orange live running status in that lower space while script is executing
+        self.tool_live = Live(
+            Text.from_markup(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]"),
+            console=console,
+            refresh_per_second=10,
+            transient=True
+        )
+        self.tool_live.start()
+
+        def ticker():
+            while not self.tool_stop_event.is_set():
+                elapsed = time.time() - self.tool_start_time
+                if self.tool_live:
+                    try:
+                        self.tool_live.update(
+                            Text.from_markup(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white] [dim]({elapsed:.1f}s)[/dim]")
+                        )
+                    except Exception:
+                        pass
+                time.sleep(0.1)
+
+        self.tool_thread = threading.Thread(target=ticker, daemon=True)
+        self.tool_thread.start()
 
     def on_tool_finish(self, name: str, result: str):
-        duration = time.time() - self.tool_start_time
-        lines = result.strip().splitlines()
-        first_line = lines[0] if lines else "Done"
-        if len(first_line) > 65:
-            first_line = first_line[:62] + "..."
-        console.print(f"[dim green]✔ [tool] {name} ({duration:.2f}s) -> {first_line}[/dim green]")
+        self.tool_stop_event.set()
+        if self.tool_thread:
+            self.tool_thread.join(timeout=0.3)
+            self.tool_thread = None
 
-    def finish_turn(self):
-        if self.thinking_live is not None:
+        if self.tool_live:
             try:
-                self.thinking_live.stop()
+                self.tool_live.stop()
             except Exception:
                 pass
-            self.thinking_live = None
+            self.tool_live = None
+
+        duration = max(0.1, time.time() - self.tool_start_time)
+        detail = self.current_tool_detail
+
+        # Format finished verb and dot color:
+        # Red dot for Ran (executed commands)
+        # Green dot for Explored / Edited / Wrote
+        if name == "run_command":
+            dot_color = "bold red"
+            verb = "Ran"
+        elif name in ["read_file", "list_dir"]:
+            dot_color = "bold green"
+            verb = "Explored"
+        elif name == "write_file":
+            dot_color = "bold green"
+            verb = "Wrote"
+        elif name == "edit_file":
+            dot_color = "bold green"
+            verb = "Edited"
+        else:
+            dot_color = "bold green"
+            verb = "Done"
+
+        console.print(f"[{dot_color}]●[/{dot_color}] [bold #e5c07b]{verb}[/bold #e5c07b] [dim]{detail} ({duration:.1f}s)[/dim]")
+
+        # If tool returned an explicit error, show a brief dim red hint
+        lines = result.strip().splitlines()
+        first_line = lines[0] if lines else ""
+        if first_line.lower().startswith("error:"):
+            console.print(f"  [dim red]{first_line[:85]}[/dim red]")
+
+    def finish_turn(self):
+        self._flush_thought()
+        self._stop_generating()
+        
+        self.tool_stop_event.set()
+        if self.tool_thread:
+            self.tool_thread.join(timeout=0.2)
+            self.tool_thread = None
+
+        if self.tool_live:
+            try:
+                self.tool_live.stop()
+            except Exception:
+                pass
+            self.tool_live = None
 
         sys.stdout.write("\n\n")
         sys.stdout.flush()

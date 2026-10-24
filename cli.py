@@ -233,7 +233,21 @@ def run_interactive(agent: Agent):
 
     while True:
         try:
-            user_input = session.prompt(get_prompt_message).strip()
+            pre_fill = getattr(agent, "_interrupted_input", "")
+            if pre_fill:
+                agent._interrupted_input = ""
+
+            raw_input = session.prompt(get_prompt_message, default=pre_fill)
+
+            # Check if prompt was interrupted by incoming Telegram turn
+            if raw_input == "__REMOTE_ACTIVE__":
+                if hasattr(agent, "turn_lock"):
+                    time.sleep(0.05)
+                    with agent.turn_lock:
+                        pass
+                continue
+
+            user_input = raw_input.strip()
             if not user_input:
                 continue
 

@@ -487,6 +487,22 @@ class TelegramRemoteBridge:
                 self.client.send_message(chat_id, "⏳ *Ajan Meşgul*: Şu anda yerel terminalde bir işlem yürütülüyor. Lütfen bitmesini bekleyin.")
                 return
 
+        # Thread-safely clear and interrupt active terminal prompt session to prevent screen collision
+        try:
+            from prompt_toolkit.application.current import get_app
+            app = get_app()
+            if app and app.is_running:
+                if app.current_buffer and app.current_buffer.text:
+                    self.agent._interrupted_input = app.current_buffer.text
+                if hasattr(app, "loop") and app.loop:
+                    app.loop.call_soon_threadsafe(lambda: app.exit(result="__REMOTE_ACTIVE__"))
+                else:
+                    app.exit(result="__REMOTE_ACTIVE__")
+                # Small pause to allow prompt_toolkit to clear lines and cursor
+                time.sleep(0.08)
+        except Exception:
+            pass
+
         handler = UIStreamHandler(verbose_thought=getattr(self.agent, "verbose_thought", False))
         try:
             console.print(f"\n[bold cyan]📱 Telegram Prompt:[/bold cyan] {prompt}")

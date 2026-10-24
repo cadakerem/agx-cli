@@ -62,16 +62,14 @@ def make_toolbar(agent: Agent):
                 appr_label = "Safe"
                 appr_style = "#8be9fd"
 
-            raw_left = f" {appr_label}"
-            left_tag = f' <style fg="{appr_style}"><b>{appr_label}</b></style>'
-
-            raw_right = f"{mode_label} · {model_label} · {quota_label}{raw_remote}"
-            padding = max(1, cols - len(raw_left) - len(raw_right) - 4)
+            raw_text = f"{appr_label} · {mode_label} · {model_label} · {quota_label}{raw_remote}"
+            padding = max(1, cols - len(raw_text) - 3)
 
             return HTML(
                 f'<style fg="#555555">{line}</style>\n'
-                f'{left_tag}'
                 f'{" " * padding}'
+                f'<style fg="{appr_style}"><b>{appr_label}</b></style>'
+                f'<style fg="#555555"> · </style>'
                 f'<style fg="#00d75f">{mode_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{model_label}</style>'

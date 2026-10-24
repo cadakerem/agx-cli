@@ -373,6 +373,19 @@ class TelegramRemoteBridge:
             except Exception:
                 pass
 
+    def notify_auto_compact(self, old_tokens: int, new_tokens: int, reduction_pct: float):
+        if not self.is_active():
+            return
+        for cid in self.allowed_chat_ids:
+            try:
+                self.client.send_message(
+                    cid,
+                    f"🗜️ *Auto-Compacted Context*\n"
+                    f"`{old_tokens:,}` → `{new_tokens:,}` tokens (`{reduction_pct:.0f}%` reduction)"
+                )
+            except Exception:
+                pass
+
     def notify_terminal_finish(self, answer: str, model_used: str, dur: float, tokens: int):
         """Mirrors local terminal response to Telegram so phone transcript remains in sync."""
         primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
@@ -479,6 +492,20 @@ class TelegramRemoteBridge:
                 self.client.send_message(chat_id, f"🐙 *Git Output* (`git {' '.join(git_args)}`):\n```\n{output[:3500]}\n```")
             except Exception as e:
                 self.client.send_message(chat_id, f"❌ Git execution error: `{e}`")
+
+        elif raw_cmd in ["/compact", "/comp"]:
+            if len(self.agent.messages) <= 2:
+                self.client.send_message(chat_id, "ℹ️ Conversation history is too short to compact.")
+            else:
+                self.client.send_message(chat_id, "🗜️ *Compacting Conversation Context* via Groq LPU...")
+                old_tok, new_tok, pct = self.agent.compact()
+                self.client.send_message(
+                    chat_id,
+                    f"✔ *Context Compacted Successfully*\n\n"
+                    f"• Before: `{old_tok:,}` tokens\n"
+                    f"• After: `{new_tok:,}` tokens\n"
+                    f"• Saved: `~{pct:.0f}%` context window"
+                )
 
         elif raw_cmd in ["/test-loop", "/loop", "/tdd"]:
             self.client.send_message(chat_id, f"🧪 *Starting Test-Loop* (`{arg or 'default tests'}`)...")

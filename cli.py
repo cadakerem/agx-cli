@@ -255,6 +255,13 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/export":
         mode = "pr" if arg.lower() in ["pr", "pull-request", "pull"] else "md"
         print_export(agent, mode=mode)
+    elif cmd in ["/compact", "/comp"]:
+        if len(agent.messages) <= 2:
+            console.print("[dim]Conversation history is too short to compact.[/dim]\n")
+        else:
+            console.print("[dim]● Compacting conversation context with Groq...[/dim]")
+            old_tok, new_tok, pct = agent.compact()
+            console.print(f"[bold green]✔ Context successfully compacted:[/bold green] [bold cyan]{old_tok:,}[/bold cyan] → [bold green]{new_tok:,}[/bold green] tokens [dim]({pct:.0f}% reduction)[/dim]\n")
     elif cmd == "/test-loop":
         run_test_loop(agent, arg)
     elif cmd.startswith("/approval"):
@@ -506,6 +513,7 @@ def main():
     parser.add_argument("--strict", action="store_true", help="Strict mode: require manual confirmation for all tool calls and edits.")
     parser.add_argument("--remote", action="store_true", help="Start directly in on-demand Telegram Remote Control bridge mode.")
     parser.add_argument("--verbose-thought", action="store_true", help="Stream full reasoning/chain-of-thought tokens directly to console.")
+    parser.add_argument("--no-auto-compact", action="store_true", help="Disable automatic conversation context compaction.")
 
     args = parser.parse_args()
 
@@ -513,6 +521,7 @@ def main():
     router = LLMRouter(current_model=args.model)
     agent = Agent(router=router, approval_mode=approval_mode)
     agent.verbose_thought = args.verbose_thought
+    agent.auto_compact = not args.no_auto_compact
 
     if args.resume:
         restored = agent.load_session()

@@ -13,6 +13,9 @@ from tools import TOOL_SCHEMAS, execute_tool
 from safety import is_critical_action, ask_confirmation_terminal, should_require_approval
 from symlinks import get_system_rules, build_skills_summary
 from usage import TRACKER
+from rich.console import Console
+
+console = Console(legacy_windows=False)
 
 SESSIONS_DIR = Path.home() / ".agx" / "sessions"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -152,6 +155,8 @@ class Agent:
         self.last_reasoning: str = ""
         self.turn_lock = threading.Lock()
         self.remote_bridge: Optional[Any] = None
+        self.auto_compact: bool = True
+        self.compact_threshold: int = 8000
         self.reset_session(session_id=session_id)
 
     def get_model_display_name(self) -> str:
@@ -518,6 +523,134 @@ Active Workspace: {self.workspace}
             self.messages.append({"role": "user", "content": text})
         return attached_files
 
+    def get_estimated_tokens(self) -> int:
+        """Estimates total token footprint of the current conversation history."""
+        total_chars = 0
+        for m in self.messages:
+            content = m.get("content") or ""
+            total_chars += len(content)
+            for tc in m.get("tool_calls", []):
+                fn = tc.get("function", {})
+                total_chars += len(fn.get("name", ""))
+                total_chars += len(str(fn.get("arguments", "")))
+        return total_chars // 4
+
+    def should_auto_compact(self, token_threshold: int = 8000, min_messages: int = 8) -> bool:
+        """
+        Determines whether the conversation should be automatically compacted.
+        Triggers when estimated tokens exceed token_threshold or when message count exceeds 24.
+        """
+        if len(self.messages) < min_messages:
+            return False
+        return self.get_estimated_tokens() >= token_threshold or len(self.messages) >= 24
+
+    def compact(self, on_progress: Optional[Callable[[str], None]] = None) -> Tuple[int, int, float]:
+        """
+        Summarizes past conversation turns into a high-density structured <CONTEXT_SUMMARY>.
+        Replaces prior messages while preserving system prompt, freeing up 80%+ tokens.
+        Returns: (old_tokens, new_tokens, reduction_percentage)
+        """
+        old_tokens = self.get_estimated_tokens()
+        if len(self.messages) <= 2:
+            return old_tokens, old_tokens, 0.0
+
+        system_msg = self.messages[0]
+
+        history_lines = []
+        for m in self.messages[1:]:
+            role = m.get("role", "unknown")
+            if role == "user":
+                query = m.get("display_query") or m.get("content", "")
+                if "<ATTACHED_FILE_CONTEXTS>" in query:
+                    query = query.split("</ATTACHED_FILE_CONTEXTS>")[-1].strip()
+                history_lines.append(f"[User]: {query[:400]}")
+            elif role == "assistant":
+                content = m.get("content") or ""
+                tcs = m.get("tool_calls") or []
+                if content:
+                    history_lines.append(f"[Assistant Response]: {content[:400]}")
+                for tc in tcs:
+                    fn = tc.get("function", {})
+                    history_lines.append(f"[Tool Call]: {fn.get('name')}({str(fn.get('arguments', ''))[:150]})")
+            elif role == "tool":
+                t_name = m.get("name", "tool")
+                t_content = m.get("content", "")
+                history_lines.append(f"[Tool Result ({t_name})]: {t_content[:300]}")
+
+        conversation_digest = "\n".join(history_lines)
+
+        summarize_prompt = (
+            "You are an expert software architect summarizing an active development session for AGX.\n"
+            "Analyze the conversation transcript below and extract a structured, technical summary:\n\n"
+            "# Objectives & User Requests\n"
+            "- List key tasks, feature requests, or bugs requested by the user.\n\n"
+            "# Key Discoveries & Technical Changes\n"
+            "- Files created, edited, or explored (mention key function/variable names, schemas, and findings).\n"
+            "- Shell / test commands executed and their outcomes.\n\n"
+            "# Current State & Next Steps\n"
+            "- What is already working and tested.\n"
+            "- What remains to be done or any open questions.\n\n"
+            "Omit conversational chit-chat. Be factual, concise, and dense.\n\n"
+            f"<TRANSCRIPT>\n{conversation_digest}\n</TRANSCRIPT>"
+        )
+
+        if on_progress:
+            on_progress("Synthesizing technical context summary via Groq LPU...")
+
+        try:
+            summary_content, _, _, _ = self.router.stream_completion(
+                messages=[
+                    {"role": "system", "content": "You are a concise, factual AI software documentation expert."},
+                    {"role": "user", "content": summarize_prompt}
+                ],
+                tools=[],
+                model_override="qwen/qwen3.8-27b"
+            )
+        except Exception:
+            try:
+                summary_content, _, _, _ = self.router.stream_completion(
+                    messages=[
+                        {"role": "system", "content": "You are a concise, factual AI software documentation expert."},
+                        {"role": "user", "content": summarize_prompt}
+                    ],
+                    tools=[]
+                )
+            except Exception:
+                summary_content = f"Preserved context summary ({len(self.messages)} turns prior)."
+
+        if not summary_content:
+            summary_content = "Context successfully compacted."
+
+        summary_block = (
+            f"<CONTEXT_SUMMARY>\n"
+            f"The following is a condensed technical summary of prior conversation history:\n\n"
+            f"{summary_content.strip()}\n"
+            f"</CONTEXT_SUMMARY>"
+        )
+
+        # Calculate dialogue tokens before replacing history
+        dialogue_old_tokens = sum(
+            len(m.get("content") or "") + sum(len(str(tc.get("function", {}))) for tc in m.get("tool_calls", []))
+            for m in self.messages[1:]
+        ) // 4
+
+        self.messages = [
+            system_msg,
+            {"role": "user", "content": summary_block},
+            {"role": "assistant", "content": "I have reviewed the conversation summary and internalized the workspace state. Ready for subsequent instructions."}
+        ]
+
+        self.save_session()
+        new_tokens = self.get_estimated_tokens()
+        dialogue_new_tokens = sum(len(m.get("content") or "") for m in self.messages[1:]) // 4
+        
+        reduction = max(
+            0.0,
+            ((dialogue_old_tokens - dialogue_new_tokens) / dialogue_old_tokens) * 100.0
+        ) if dialogue_old_tokens > 0 else 0.0
+
+        return old_tokens, new_tokens, reduction
+
     def run_turn(
         self,
         user_input: Optional[str] = None,
@@ -536,6 +669,14 @@ Active Workspace: {self.workspace}
         Executes a turn and returns (final_answer, resolved_model, duration_seconds, estimated_tokens).
         """
         t0 = time.time()
+
+        # Automatic context compaction when threshold is reached
+        if self.auto_compact and self.should_auto_compact(token_threshold=self.compact_threshold):
+            old_tok, new_tok, pct = self.compact()
+            console.print(f"[dim]● Auto-compacted conversation context: {old_tok:,} → {new_tok:,} tokens ({pct:.0f}% reduction)[/dim]")
+            if getattr(self, "remote_bridge", None) and self.remote_bridge.is_active():
+                self.remote_bridge.notify_auto_compact(old_tok, new_tok, pct)
+
         if user_input:
             attached = self.add_user_message(user_input)
             if attached and on_attached_files:

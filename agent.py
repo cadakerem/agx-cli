@@ -228,7 +228,9 @@ Active Workspace: {self.workspace}
 {skills}
 
 [TOOL USE GUIDELINES]
-- You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir, invoke_subagent.
+- You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir, search_web, fetch_url, invoke_subagent.
+- Use search_web to look up API docs, syntax examples, or error messages from DuckDuckGo.
+- Use fetch_url to read online documentation or web specs.
 - Always inspect files before modifying them.
 - Use invoke_subagent to delegate research, log audits, code searches, or multi-file inspections to a fast, read-only sub-agent powered by Qwen 27B (300+ tok/s, 0 credits) to keep your context window clean.
 - Use edit_file for targeted changes; use write_file when rewriting or generating new files.

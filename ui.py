@@ -692,7 +692,7 @@ class UIStreamHandler:
         if len(preview) > 65:
             preview = preview[:62] + "..."
 
-        verb = "Running" if name == "run_command" else "Exploring" if name in ["read_file", "list_dir"] else "Delegating to" if name == "invoke_subagent" else "Preparing"
+        verb = "Running" if name == "run_command" else "Exploring" if name in ["read_file", "list_dir"] else "Searching web" if name == "search_web" else "Fetching" if name == "fetch_url" else "Delegating to" if name == "invoke_subagent" else "Preparing"
         msg = f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{name}[/white] [dim]{preview}...[/dim]"
 
         if self.tool_live is None:
@@ -739,6 +739,12 @@ class UIStreamHandler:
         elif name == "edit_file":
             verb = "Editing"
             raw_detail = args.get("path", "")
+        elif name == "search_web":
+            verb = "Searching web"
+            raw_detail = args.get("query", "")
+        elif name == "fetch_url":
+            verb = "Fetching URL"
+            raw_detail = args.get("url", "")
         elif name == "invoke_subagent":
             role = args.get("role", "Worker")
             verb = f"Sub-Agent [{role}]"
@@ -809,6 +815,12 @@ class UIStreamHandler:
         elif name == "invoke_subagent":
             dot_color = "bold cyan"
             verb = "Sub-Agent Done"
+        elif name == "search_web":
+            dot_color = "bold cyan"
+            verb = "Searched web"
+        elif name == "fetch_url":
+            dot_color = "bold cyan"
+            verb = "Fetched URL"
         else:
             dot_color = "bold green"
             verb = "Done"

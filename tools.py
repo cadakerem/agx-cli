@@ -99,6 +99,115 @@ def tool_list_dir(path: str = ".") -> str:
     except Exception as e:
         return f"Error listing directory: {e}"
 
+def tool_search_web(query: str, max_results: int = 5) -> str:
+    """Searches DuckDuckGo and returns title, URL, and snippets in Markdown format."""
+    import urllib.request
+    import urllib.parse
+    import re
+    import html
+
+    url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw_html = resp.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        return f"Error connecting to web search: {e}"
+
+    items = []
+    blocks = re.findall(r'<div class="result__body">(.*?)</div>\s*</div>', raw_html, re.DOTALL)
+    if not blocks:
+        blocks = re.findall(r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>', raw_html, re.DOTALL)
+
+    for b in blocks:
+        title_m = re.search(r'<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', b, re.DOTALL)
+        if not title_m:
+            continue
+        raw_href, raw_title = title_m.groups()
+        actual_url = raw_href
+        if "uddg=" in raw_href:
+            parsed = urllib.parse.parse_qs(urllib.parse.urlparse(raw_href).query)
+            if "uddg" in parsed:
+                actual_url = parsed["uddg"][0]
+
+        clean_title = re.sub(r'<[^>]+>', '', html.unescape(raw_title)).strip()
+
+        snippet_m = re.search(r'<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>', b, re.DOTALL)
+        snippet = ""
+        if snippet_m:
+            snippet = re.sub(r'<[^>]+>', '', html.unescape(snippet_m.group(1))).strip()
+
+        if clean_title and actual_url:
+            items.append({
+                "title": clean_title,
+                "url": actual_url,
+                "snippet": snippet
+            })
+        if len(items) >= max_results:
+            break
+
+    if not items:
+        return f"No web search results found for query: '{query}'"
+
+    out = [f"### Web Search Results for: '{query}'"]
+    for i, it in enumerate(items, 1):
+        snippet_text = f"\n   {it['snippet']}" if it['snippet'] else ""
+        out.append(f"{i}. [{it['title']}]({it['url']}){snippet_text}")
+    return "\n\n".join(out)
+
+def tool_fetch_url(url: str, max_length: int = 4000) -> str:
+    """Fetches a webpage, cleans HTML boilerplate, and returns structured text."""
+    import urllib.request
+    import urllib.parse
+    import re
+    import html
+
+    if not url.startswith("http://") and not url.startswith("https://"):
+        return f"Error: Invalid URL scheme. URL must start with http:// or https://: {url}"
+
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            content_type = resp.headers.get("Content-Type", "")
+            raw = resp.read()
+            charset = "utf-8"
+            if "charset=" in content_type:
+                charset = content_type.split("charset=")[-1].split(";")[0].strip()
+            text = raw.decode(charset, errors="replace")
+    except Exception as e:
+        return f"Error fetching URL '{url}': {e}"
+
+    # Clean HTML: remove scripts, styles, navigations, footers, svg, noscript
+    text = re.sub(r'<(script|style|nav|footer|header|svg|noscript)[^>]*>.*?</\1>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    # Headings
+    text = re.sub(r'<h[1-6][^>]*>(.*?)</h[1-6]>', r'\n\n### \1\n', text, flags=re.DOTALL | re.IGNORECASE)
+    # Code blocks
+    text = re.sub(r'<pre[^>]*><code[^>]*>(.*?)</code></pre>', r'\n```\n\1\n```\n', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<code[^>]*>(.*?)</code>', r'`\1`', text, flags=re.DOTALL | re.IGNORECASE)
+    # List items
+    text = re.sub(r'<li[^>]*>(.*?)</li>', r'\n- \1', text, flags=re.DOTALL | re.IGNORECASE)
+    # Paragraphs / linebreaks
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<p[^>]*>', '\n\n', text, flags=re.IGNORECASE)
+    # Strip remaining tags
+    text = re.sub(r'<[^>]+>', ' ', text)
+    # Unescape HTML
+    text = html.unescape(text)
+    # Collapse multiple whitespace
+    lines = [line.strip() for line in text.splitlines()]
+    clean_text = "\n".join([l for l in lines if l])
+    clean_text = re.sub(r'\n{3,}', '\n\n', clean_text)
+
+    if len(clean_text) > max_length:
+        clean_text = clean_text[:max_length] + f"\n\n... [Content truncated at {max_length} characters]"
+    return clean_text
+
 # Read-only schemas permitted for Sub-Agents (No write/edit or sub-agent nesting)
 SUBAGENT_SCHEMAS = [
     {
@@ -141,6 +250,36 @@ SUBAGENT_SCHEMAS = [
                     "command": {"type": "string", "description": "Command string to execute."}
                 },
                 "required": ["command"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": "Search DuckDuckGo for live API documentation, syntax examples, error solutions, or library specifications.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search keywords or question."},
+                    "max_results": {"type": "integer", "description": "Maximum number of search results (default: 5)."}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": "Fetch a web page or online documentation URL, strip HTML boilerplate, and return clean text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Full HTTP or HTTPS URL to fetch."},
+                    "max_length": {"type": "integer", "description": "Max character length (default: 4000)."}
+                },
+                "required": ["url"]
             }
         }
     }
@@ -243,6 +382,36 @@ TOOL_SCHEMAS = [
                 "required": ["task"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": "Search DuckDuckGo for live API documentation, syntax examples, error solutions, or library specifications.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search keywords or question."},
+                    "max_results": {"type": "integer", "description": "Maximum number of search results (default: 5)."}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": "Fetch a web page or online documentation URL, strip HTML boilerplate, and return clean text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Full HTTP or HTTPS URL to fetch."},
+                    "max_length": {"type": "integer", "description": "Max character length (default: 4000)."}
+                },
+                "required": ["url"]
+            }
+        }
     }
 ]
 
@@ -277,6 +446,16 @@ def execute_tool(
             return tool_run_command(command=arguments.get("command", ""))
         elif name == "list_dir":
             return tool_list_dir(path=arguments.get("path", "."))
+        elif name == "search_web":
+            return tool_search_web(
+                query=arguments.get("query", ""),
+                max_results=arguments.get("max_results", 5)
+            )
+        elif name == "fetch_url":
+            return tool_fetch_url(
+                url=arguments.get("url", ""),
+                max_length=arguments.get("max_length", 4000)
+            )
         elif name == "invoke_subagent":
             from subagent import run_subagent
             return run_subagent(

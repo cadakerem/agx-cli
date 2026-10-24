@@ -148,5 +148,52 @@ class TestRemoteBridge(unittest.TestCase):
         self.assertIn("📂 *Değişiklikler*", final_call)
         self.assertIn("Groq LPU (120B)", final_call)
 
+    def test_background_thread_lifecycle(self):
+        agent_mock = MagicMock()
+        agent_mock.turn_lock = MagicMock()
+        bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
+        bridge.client.get_me = MagicMock(return_value={"username": "agx_test_bot"})
+        bridge.client.send_message = MagicMock()
+        bridge.client.get_updates = MagicMock(return_value=[])
+
+        self.assertFalse(bridge.is_active())
+        started = bridge.start_background()
+        self.assertTrue(started)
+        self.assertTrue(bridge.is_active())
+
+        # Stop bridge
+        bridge.stop()
+        self.assertFalse(bridge.is_active())
+
+    def test_turn_locking_when_busy(self):
+        import threading
+        agent_mock = MagicMock()
+        agent_mock.turn_lock = threading.Lock()
+        bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
+        bridge.client.send_message = MagicMock()
+
+        # Simulate terminal holding the lock
+        agent_mock.turn_lock.acquire()
+        bridge._handle_prompt(5716841896, "ikinci istek")
+
+        # Telegram should get busy message
+        busy_calls = [c for c in bridge.client.send_message.call_args_list if "Ajan Meşgul" in c[0][1]]
+        self.assertTrue(len(busy_calls) > 0)
+
+        # Release lock
+        agent_mock.turn_lock.release()
+
+    def test_notify_terminal_events(self):
+        agent_mock = MagicMock()
+        bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
+        bridge.client.send_message = MagicMock()
+        bridge.get_git_change_summary = MagicMock(return_value=None)
+
+        bridge.notify_terminal_start("terminalden gelen prompt")
+        self.assertTrue(any("Terminal Prompt" in c[0][1] for c in bridge.client.send_message.call_args_list))
+
+        bridge.notify_terminal_finish("cevap metni", "Groq LPU", 1.5, 80)
+        self.assertTrue(any("Terminal Yanıtı" in c[0][1] for c in bridge.client.send_message.call_args_list))
+
 if __name__ == "__main__":
     unittest.main()

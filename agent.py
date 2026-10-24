@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import threading
 from datetime import datetime
 from typing import List, Dict, Any, Callable, Optional, Tuple
 from pathlib import Path
@@ -127,6 +128,8 @@ class Agent:
         self.last_resolved_model: Optional[str] = None
         self._system_prompt_cache: Optional[str] = None
         self.last_reasoning: str = ""
+        self.turn_lock = threading.Lock()
+        self.remote_bridge: Optional[Any] = None
         self.reset_session(session_id=session_id)
 
     def get_model_display_name(self) -> str:

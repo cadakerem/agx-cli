@@ -42,7 +42,11 @@ def make_toolbar(agent: Agent):
             model_label = agent.get_model_display_name()
             quota_label = agent.get_quota_display()
 
-            raw_status = f"{mode_label} · {model_label} · {quota_label}"
+            is_remote_active = getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active()
+            remote_tag = ' · <style fg="#00ffff"><b>[REMOTE ON]</b></style>' if is_remote_active else ""
+            raw_remote = " · [REMOTE ON]" if is_remote_active else ""
+
+            raw_status = f"{mode_label} · {model_label} · {quota_label}{raw_remote}"
             padding = max(0, cols - len(raw_status) - 4)
 
             return HTML(
@@ -53,6 +57,7 @@ def make_toolbar(agent: Agent):
                 f'<style fg="#aaaaaa">{model_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{quota_label}</style>'
+                f'{remote_tag}'
             )
         except Exception:
             return ""
@@ -134,8 +139,8 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/git":
         run_git_command(agent.workspace, arg)
     elif cmd == "/remote-control":
-        from remote import run_remote_bridge
-        run_remote_bridge(agent)
+        from remote import toggle_remote_bridge
+        toggle_remote_bridge(agent, arg)
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":
@@ -240,9 +245,14 @@ def run_interactive(agent: Agent):
                 continue
 
             # Run agent turn
+            if hasattr(agent, "turn_lock"):
+                agent.turn_lock.acquire()
             handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
             try:
-                agent.run_turn(
+                if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
+                    agent.remote_bridge.notify_terminal_start(user_input)
+
+                answer, model_used, dur, tokens = agent.run_turn(
                     user_input=user_input,
                     on_content=handler.on_content,
                     on_reasoning=handler.on_reasoning,
@@ -254,12 +264,19 @@ def run_interactive(agent: Agent):
                     on_attached_files=handler.on_attached_files
                 )
                 handler.finish_turn()
+
+                if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
+                    agent.remote_bridge.notify_terminal_finish(answer, model_used, dur, tokens)
+
             except KeyboardInterrupt:
                 handler.finish_turn()
                 console.print("\n[yellow][Turn interrupted by user][/yellow]\n")
             except Exception as e:
                 handler.finish_turn()
                 console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
+            finally:
+                if hasattr(agent, "turn_lock"):
+                    agent.turn_lock.release()
 
         except (KeyboardInterrupt, EOFError):
             console.print("\n[dim]Session closed.[/dim]")
@@ -316,9 +333,10 @@ def main():
             console.print("[dim]No previous session found to resume; starting fresh session.[/dim]\n")
 
     if args.remote:
-        from remote import run_remote_bridge
-        run_remote_bridge(agent)
-    elif args.prompt:
+        from remote import start_remote_bridge
+        start_remote_bridge(agent)
+
+    if args.prompt:
         run_print_mode(agent, args.prompt)
     else:
         run_interactive(agent)

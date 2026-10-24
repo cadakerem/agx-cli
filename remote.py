@@ -23,6 +23,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.box import ROUNDED
 from usage import TRACKER
+from ui import UIStreamHandler
 
 CONFIG_PATH = pathlib.Path.home() / ".agx" / "telegram.json"
 console = Console(legacy_windows=False)
@@ -147,25 +148,40 @@ class TelegramRemoteBridge:
         self.allowed_chat_ids = allowed_chat_ids
         self.client = TelegramClient(bot_token)
         self.stop_requested = threading.Event()
+        self.worker_thread: Optional[threading.Thread] = None
         self.bot_info: Dict[str, Any] = {}
 
-    def start(self):
+    def is_active(self) -> bool:
+        """Returns True if the background bridge thread is alive and running."""
+        return not self.stop_requested.is_set() and self.worker_thread is not None and self.worker_thread.is_alive()
+
+    def start_background(self) -> bool:
+        """Starts the Telegram bridge listener in a background daemon thread."""
+        if self.is_active():
+            console.print("[yellow]Telegram Remote Bridge is already running in background.[/yellow]\n")
+            return True
+
         try:
             self.bot_info = self.client.get_me()
         except Exception as e:
             console.print(f"[bold red]Failed to connect to Telegram Bot API:[/bold red] {e}\n")
-            return
+            return False
 
         bot_username = self.bot_info.get("username", "UnknownBot")
         primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
 
+        self.stop_requested.clear()
+        self.worker_thread = threading.Thread(target=self._run_loop, daemon=True, name="AGX-TelegramBridge")
+        self.worker_thread.start()
+
         panel = Panel(
-            f"[bold green]● Telegram Remote Bridge Active[/bold green]\n"
+            f"[bold green]● Telegram Remote Bridge is ACTIVE (Concurrent Mode)[/bold green]\n"
             f"[bold white]Bot:[/bold white] @{bot_username}\n"
             f"[bold white]Authorized Chat ID:[/bold white] {primary_chat}\n"
             f"[bold white]Workspace:[/bold white] {self.agent.workspace}\n"
-            f"[bold white]Active Model:[/bold white] {self.agent.get_model_display_name()}\n\n"
-            f"[dim]Listening for commands via Telegram...\nPress Ctrl+C or send /stop in Telegram to detach.[/dim]",
+            f"[bold white]Dual-Screen:[/bold white] [green]ON[/green] (Terminal & Telegram synchronized)\n\n"
+            f"[dim]You can now type prompts from BOTH this terminal AND Telegram (@{bot_username}).\n"
+            f"Type '/remote stop' or '/remote off' to detach at any time.[/dim]",
             title="[bold cyan]📡 AGX Remote Control Bridge[/bold cyan]",
             border_style="cyan",
             box=ROUNDED
@@ -175,28 +191,43 @@ class TelegramRemoteBridge:
 
         # Send greeting to authorized chat
         start_msg = (
-            f"🟢 *AGX Remote Bridge Active*\n\n"
+            f"🟢 *AGX Remote Bridge Active (Eşzamanlı Mod)*\n\n"
             f"📁 *Workspace*: `{self.agent.workspace}`\n"
             f"🧠 *Model*: `{self.agent.get_model_display_name()}`\n"
             f"🆔 *Session*: `{self.agent.session_id}`\n\n"
-            f"🎙️ *Sesli mesaj* veya metin göndererek doğrudan yönetebilirsiniz.\n\n"
+            f"🎙️ *Sesli mesaj* veya metin göndererek doğrudan yönetebilirsiniz.\n"
+            f"💻 Masanızdayken terminalden, dışarıdayken buradan eşzamanlı yazabilirsiniz!\n\n"
             f"Komutlar:\n"
             f"• `/status` – Oturum ve model durumu\n"
             f"• `/model <id>` – Model değiştirme\n"
             f"• `/git <status|diff|log>` – Git durumunu sorgulama\n"
             f"• `/usage` – Kota ve hız metrikleri\n"
             f"• `/thought` – Son düşünce adımları\n"
-            f"• `/stop` – Köprüyü kapatıp yerel terminale dön"
+            f"• `/stop` – Köprüyü kapat"
         )
         if primary_chat:
             self.client.send_message(primary_chat, start_msg)
+        return True
 
+    def start(self):
+        """Blocking start for legacy or standalone invocation."""
+        if self.start_background():
+            try:
+                while self.is_active():
+                    time.sleep(0.5)
+            except (KeyboardInterrupt, EOFError):
+                console.print("\n[yellow]Ctrl+C received. Detaching Telegram bridge...[/yellow]")
+            finally:
+                self.stop()
+
+    def _run_loop(self):
+        """Internal polling loop running on background thread."""
         # Drop old pending updates
         self.client.get_updates(offset=-1, timeout=0)
         last_offset: Optional[int] = None
 
-        try:
-            while not self.stop_requested.is_set():
+        while not self.stop_requested.is_set():
+            try:
                 updates = self.client.get_updates(offset=last_offset, timeout=2)
                 for u in updates:
                     last_offset = u["update_id"] + 1
@@ -221,21 +252,43 @@ class TelegramRemoteBridge:
                         continue
 
                     self._handle_message(chat_id, text)
-
-        except (KeyboardInterrupt, EOFError):
-            console.print("\n[yellow]Ctrl+C received. Detaching Telegram bridge...[/yellow]")
-        finally:
-            self.stop()
+            except Exception:
+                if not self.stop_requested.is_set():
+                    time.sleep(1)
 
     def stop(self):
         self.stop_requested.set()
         primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
         if primary_chat:
             try:
-                self.client.send_message(primary_chat, "🔴 *AGX Remote Bridge Detached*. Back to local terminal.")
+                self.client.send_message(primary_chat, "🔴 *AGX Remote Bridge Detached*. Back to local terminal only.")
             except Exception:
                 pass
-        console.print("[dim]● Telegram Remote Bridge closed. Local prompt resumed.[/dim]\n")
+        console.print("[dim]● Telegram Remote Bridge stopped. Terminal prompt only.[/dim]\n")
+
+    def notify_terminal_start(self, user_prompt: str):
+        """Notifies Telegram that a prompt was started from the local terminal."""
+        primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
+        if primary_chat:
+            short_p = user_prompt[:200] + ("..." if len(user_prompt) > 200 else "")
+            try:
+                self.client.send_message(primary_chat, f"💻 *Terminal Prompt*: \"_{short_p}_\"")
+            except Exception:
+                pass
+
+    def notify_terminal_finish(self, answer: str, model_used: str, dur: float, tokens: int):
+        """Mirrors local terminal response to Telegram so phone transcript remains in sync."""
+        primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
+        if primary_chat:
+            try:
+                git_summary = self.get_git_change_summary()
+                msg = answer
+                if git_summary:
+                    msg += f"\n\n{git_summary}"
+                msg += f"\n\n_⚡ {dur:.1f}s • {tokens} tok • {model_used}_"
+                self.client.send_message(primary_chat, f"💻 *Terminal Yanıtı*:\n\n{msg}")
+            except Exception:
+                pass
 
     def _handle_message(self, chat_id: int, text: str):
         if text.startswith("/"):
@@ -429,79 +482,145 @@ class TelegramRemoteBridge:
             return None
 
     def _handle_prompt(self, chat_id: int, prompt: str):
-        console.print(f"[bold cyan]📱 Telegram Prompt:[/bold cyan] {prompt}")
-        self.client.send_chat_action(chat_id, "typing")
+        if hasattr(self.agent, "turn_lock"):
+            if not self.agent.turn_lock.acquire(blocking=False):
+                self.client.send_message(chat_id, "⏳ *Ajan Meşgul*: Şu anda yerel terminalde bir işlem yürütülüyor. Lütfen bitmesini bekleyin.")
+                return
 
-        def on_tool(name: str, args: dict):
-            icon_map = {
-                "read_file": "📖",
-                "write_file": "📝",
-                "edit_file": "🔨",
-                "run_command": "⚡",
-                "list_dir": "📂"
-            }
-            icon = icon_map.get(name, "⚙️")
-            raw_target = str(args.get("path") or args.get("command") or "")
-            if name == "run_command":
-                target = raw_target[:55] + ("..." if len(raw_target) > 55 else "")
-            elif raw_target:
-                target = os.path.basename(raw_target) or raw_target[:45]
-            else:
-                target = name
-
-            console.print(f"[cyan]● Tool Call:[/cyan] {name} ({target})")
-            self.client.send_chat_action(chat_id, "typing")
-            self.client.send_message(chat_id, f"{icon} *{name}*: `{target}`")
-
-        def on_tool_finish(name: str, result: str):
-            res_str = str(result).strip()
-            if name == "run_command":
-                first_line = res_str.splitlines()[0] if res_str else "Done"
-                is_err = "error" in first_line.lower() or "failed" in first_line.lower()
-                status_icon = "⚠️" if is_err else "✔"
-                self.client.send_message(chat_id, f"{status_icon} *Çıktı*: `{first_line[:80]}`")
-            elif name in ["write_file", "edit_file"]:
-                self.client.send_message(chat_id, f"✔ *Kaydedildi*")
-
-        def on_attached(files: List[str]):
-            f_list = ", ".join([os.path.basename(f) for f in files])
-            self.client.send_message(chat_id, f"📎 *Bağlam yüklendi*: `{f_list}`")
-
+        handler = UIStreamHandler(verbose_thought=getattr(self.agent, "verbose_thought", False))
         try:
-            answer, model_used, dur, tokens = self.agent.run_turn(
-                user_input=prompt,
-                on_tool_start=on_tool,
-                on_tool_finish=on_tool_finish,
-                on_attached_files=on_attached
-            )
-            console.print(f"[bold green]✔ Sent response to Telegram[/bold green] [dim]({dur:.1f}s • {tokens} tok • {model_used})[/dim]\n")
-            if not answer.strip():
-                answer = "*(Done with tool actions)*"
+            console.print(f"\n[bold cyan]📱 Telegram Prompt:[/bold cyan] {prompt}")
+            self.client.send_chat_action(chat_id, "typing")
 
-            # Append git diff change summary if repository was modified
-            git_summary = self.get_git_change_summary()
-            if git_summary:
-                answer += f"\n\n{git_summary}"
+            def on_content(delta: str):
+                handler.on_content(delta)
 
-            # Append performance & model footer
-            perf_footer = f"\n\n_⚡ {dur:.1f}s • {tokens} tok • {model_used}_"
-            answer += perf_footer
+            def on_reasoning(delta: str):
+                handler.on_reasoning(delta)
 
-            self.client.send_message(chat_id, answer)
-        except Exception as e:
-            console.print(f"[bold red]Error in remote turn:[/bold red] {e}\n")
-            self.client.send_message(chat_id, f"❌ *Turn Error*: `{e}`")
+            def on_route(model_id: str, reason: str):
+                handler.on_route_selected(model_id, reason)
 
-def run_remote_bridge(agent: Any):
+            def on_thinking():
+                handler.start_thinking()
+
+            def on_tool(name: str, args: dict):
+                handler.on_tool_start(name, args)
+                icon_map = {
+                    "read_file": "📖",
+                    "write_file": "📝",
+                    "edit_file": "🔨",
+                    "run_command": "⚡",
+                    "list_dir": "📂"
+                }
+                icon = icon_map.get(name, "⚙️")
+                raw_target = str(args.get("path") or args.get("command") or "")
+                if name == "run_command":
+                    target = raw_target[:55] + ("..." if len(raw_target) > 55 else "")
+                elif raw_target:
+                    target = os.path.basename(raw_target) or raw_target[:45]
+                else:
+                    target = name
+
+                self.client.send_chat_action(chat_id, "typing")
+                self.client.send_message(chat_id, f"{icon} *{name}*: `{target}`")
+
+            def on_tool_delta(name: str, delta: str, full_args: str):
+                handler.on_tool_delta(name, delta, full_args)
+
+            def on_tool_finish(name: str, result: str):
+                handler.on_tool_finish(name, result)
+                res_str = str(result).strip()
+                if name == "run_command":
+                    first_line = res_str.splitlines()[0] if res_str else "Done"
+                    is_err = "error" in first_line.lower() or "failed" in first_line.lower()
+                    status_icon = "⚠️" if is_err else "✔"
+                    self.client.send_message(chat_id, f"{status_icon} *Çıktı*: `{first_line[:80]}`")
+                elif name in ["write_file", "edit_file"]:
+                    self.client.send_message(chat_id, f"✔ *Kaydedildi*")
+
+            def on_attached(files: List[str]):
+                handler.on_attached_files(files)
+                f_list = ", ".join([os.path.basename(f) for f in files])
+                self.client.send_message(chat_id, f"📎 *Bağlam yüklendi*: `{f_list}`")
+
+            try:
+                answer, model_used, dur, tokens = self.agent.run_turn(
+                    user_input=prompt,
+                    on_content=on_content,
+                    on_reasoning=on_reasoning,
+                    on_tool_start=on_tool,
+                    on_tool_finish=on_tool_finish,
+                    on_tool_delta=on_tool_delta,
+                    on_route_selected=on_route,
+                    on_thinking_start=on_thinking,
+                    on_attached_files=on_attached
+                )
+                handler.finish_turn()
+
+                if not answer.strip():
+                    answer = "*(Done with tool actions)*"
+
+                # Append git diff change summary if repository was modified
+                git_summary = self.get_git_change_summary()
+                if git_summary:
+                    answer += f"\n\n{git_summary}"
+
+                # Append performance & model footer
+                perf_footer = f"\n\n_⚡ {dur:.1f}s • {tokens} tok • {model_used}_"
+                answer += perf_footer
+
+                self.client.send_message(chat_id, answer)
+
+            except Exception as e:
+                handler.finish_turn()
+                console.print(f"[bold red]Error in remote turn:[/bold red] {e}\n")
+                self.client.send_message(chat_id, f"❌ *Turn Error*: `{e}`")
+
+        finally:
+            if hasattr(self.agent, "turn_lock"):
+                self.agent.turn_lock.release()
+
+def start_remote_bridge(agent: Any) -> Optional[TelegramRemoteBridge]:
+    """Starts the on-demand Telegram Remote Bridge in background concurrent mode."""
     bot_token, allowed_chat_ids = load_telegram_config()
     if not bot_token:
         console.print("[bold red]Telegram Bot Token not configured.[/bold red]")
         console.print("[dim]Save token and chat_id in ~/.agx/telegram.json or set TELEGRAM_BOT_TOKEN environment variable.[/dim]\n")
-        return
+        return None
     if not allowed_chat_ids:
         console.print("[bold red]No allowed Telegram chat IDs configured.[/bold red]")
         console.print("[dim]Set allowed_chat_ids in ~/.agx/telegram.json or TELEGRAM_CHAT_ID.[/dim]\n")
-        return
+        return None
 
     bridge = TelegramRemoteBridge(agent=agent, bot_token=bot_token, allowed_chat_ids=allowed_chat_ids)
-    bridge.start()
+    agent.remote_bridge = bridge
+    success = bridge.start_background()
+    return bridge if success else None
+
+def toggle_remote_bridge(agent: Any, arg: str = ""):
+    """Toggles or checks status of the background Telegram Remote Bridge."""
+    subcmd = arg.strip().lower()
+    bridge = getattr(agent, "remote_bridge", None)
+
+    if subcmd in ["stop", "off", "detach", "close"]:
+        if bridge and bridge.is_active():
+            bridge.stop()
+        else:
+            console.print("[dim]Telegram Remote Bridge is not currently running.[/dim]\n")
+    elif subcmd in ["status", "info"]:
+        if bridge and bridge.is_active():
+            console.print("[bold green]● Telegram Remote Bridge is ACTIVE (Background Concurrent Mode)[/bold green]\n")
+        else:
+            console.print("[dim]● Telegram Remote Bridge is STANDBY (Off). Use '/remote on' to activate.[/dim]\n")
+    else:
+        # Start or report active
+        if bridge and bridge.is_active():
+            console.print("[yellow]Telegram Remote Bridge is already running in background.[/yellow]")
+            console.print("[dim]Type '/remote stop' to turn off.[/dim]\n")
+        else:
+            start_remote_bridge(agent)
+
+def run_remote_bridge(agent: Any):
+    """Backwards compatibility entrypoint: starts bridge in background."""
+    start_remote_bridge(agent)

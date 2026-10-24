@@ -4,6 +4,8 @@ import shutil
 import argparse
 from prompt_toolkit.formatted_text import HTML
 from rich.console import Console
+from rich.panel import Panel
+from rich.box import ROUNDED
 
 from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS
 from router import LLMRouter
@@ -93,6 +95,107 @@ def resolve_model_argument(arg: str) -> str:
 
     return arg.strip()
 
+def run_test_loop(agent: Agent, test_cmd: str = "", max_iterations: int = 3) -> bool:
+    """
+    Executes an autonomous test-and-repair loop.
+    Runs test_cmd, if it fails, feeds the traceback to AGX to fix the code,
+    and re-runs the tests up to max_iterations.
+    """
+    import subprocess
+    import time
+    from pathlib import Path
+
+    clean_cmd = test_cmd.strip()
+    if not clean_cmd:
+        ws = Path(agent.workspace)
+        if (ws / "pytest.ini").exists() or (ws / "tests").exists():
+            clean_cmd = "pytest"
+        elif (ws / "package.json").exists():
+            clean_cmd = "npm test"
+        else:
+            clean_cmd = "python -m unittest"
+
+    console.print(Panel(
+        f"[bold cyan]🔄 Autonomous Test & Repair Loop Active[/bold cyan]\n"
+        f"[bold white]Target Command:[/] [yellow]{clean_cmd}[/yellow]\n"
+        f"[bold white]Workspace:[/] {agent.workspace}\n"
+        f"[bold white]Max Repair Cycles:[/] {max_iterations}",
+        title="[bold green]🧪 /test-loop[/bold green]",
+        border_style="green",
+        box=ROUNDED
+    ))
+    console.print()
+
+    for attempt in range(1, max_iterations + 1):
+        console.print(f"[bold yellow]● Running test command (Iteration {attempt}/{max_iterations}):[/bold yellow] [cyan]{clean_cmd}[/cyan]...")
+        t0 = time.time()
+        try:
+            proc = subprocess.run(
+                clean_cmd,
+                shell=True,
+                cwd=agent.workspace,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                encoding="utf-8",
+                errors="replace"
+            )
+            dur = time.time() - t0
+            out = proc.stdout.strip()
+            err = proc.stderr.strip()
+            full_output = (out + "\n" + err).strip()
+
+            if proc.returncode == 0:
+                console.print(f"[bold green]✔ All tests PASSED in {dur:.2f}s![/bold green]")
+                if attempt > 1:
+                    console.print(f"[bold green]🎉 Code successfully repaired after {attempt - 1} fix iteration(s)![/bold green]\n")
+                else:
+                    console.print(f"[dim]Clean test run. No code repairs needed.[/dim]\n")
+                return True
+
+            # Test failed!
+            console.print(f"[bold red]❌ Test failed (exit code {proc.returncode}) in {dur:.2f}s.[/bold red]")
+            console.print(f"[dim]Passing failure log to AGX for autonomous repair...[/dim]\n")
+
+            trunc_log = full_output[-3000:] if len(full_output) > 3000 else full_output
+            repair_prompt = (
+                f"<TEST_FAILURE_LOOP>\n"
+                f"The test command `{clean_cmd}` failed with exit code {proc.returncode} (Attempt {attempt}/{max_iterations}).\n\n"
+                f"Failure Output / Traceback:\n"
+                f"```\n{trunc_log}\n```\n\n"
+                f"Instructions:\n"
+                f"1. Analyze the exact traceback and root cause.\n"
+                f"2. Inspect the offending files using read_file.\n"
+                f"3. Apply targeted fixes using edit_file or write_file.\n"
+                f"4. Keep changes surgical, minimal, and correct.\n"
+                f"</TEST_FAILURE_LOOP>"
+            )
+
+            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+            agent.run_turn(
+                user_input=repair_prompt,
+                on_content=handler.on_content,
+                on_reasoning=handler.on_reasoning,
+                on_tool_start=handler.on_tool_start,
+                on_tool_delta=handler.on_tool_delta,
+                on_tool_finish=handler.on_tool_finish,
+                on_route_selected=handler.on_route_selected,
+                on_thinking_start=handler.start_thinking,
+                on_attached_files=handler.on_attached_files
+            )
+            handler.finish_turn()
+            console.print(f"\n[bold yellow]Re-running test command after AGX repair attempt {attempt}...[/bold yellow]\n")
+
+        except subprocess.TimeoutExpired:
+            console.print(f"[bold red]❌ Test command timed out after 120s.[/bold red]\n")
+            return False
+        except Exception as e:
+            console.print(f"[bold red]❌ Test execution error: {e}[/bold red]\n")
+            return False
+
+    console.print(f"[bold red]⚠️  Maximum repair iterations reached ({max_iterations}). Tests are still failing.[/bold red]\n")
+    return False
+
 def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     """Returns True if the command handled was /exit or /quit."""
     cmd_parts = cmd_str.split(maxsplit=1)
@@ -136,6 +239,8 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/export":
         mode = "pr" if arg.lower() in ["pr", "pull-request", "pull"] else "md"
         print_export(agent, mode=mode)
+    elif cmd == "/test-loop":
+        run_test_loop(agent, arg)
     elif cmd == "/git":
         run_git_command(agent.workspace, arg)
     elif cmd == "/remote-control":

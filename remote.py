@@ -480,8 +480,22 @@ class TelegramRemoteBridge:
             except Exception as e:
                 self.client.send_message(chat_id, f"❌ Git execution error: `{e}`")
 
+        elif raw_cmd in ["/test-loop", "/loop", "/tdd"]:
+            self.client.send_message(chat_id, f"🧪 *Test-Loop Başlatılıyor* (`{arg or 'varsayılan testler'}`)...")
+            clean_cmd = arg.strip()
+            if not clean_cmd:
+                ws = pathlib.Path(self.agent.workspace)
+                if (ws / "pytest.ini").exists() or (ws / "tests").exists():
+                    clean_cmd = "pytest"
+                elif (ws / "package.json").exists():
+                    clean_cmd = "npm test"
+                else:
+                    clean_cmd = "python -m unittest"
+            loop_prompt = f"Execute test command `{clean_cmd}` using run_command. If it fails, analyze the error trace, inspect and fix the code using your tools, and re-run tests until green."
+            self._handle_prompt(chat_id, loop_prompt)
+
         else:
-            self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /stop")
+            self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /test-loop, /stop")
 
     def transcribe_voice(self, audio_bytes: bytes, filename: str = "voice.ogg") -> str:
         """Transcribes voice audio using Groq Whisper LPU API with zero LLM text token cost."""

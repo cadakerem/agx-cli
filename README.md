@@ -147,6 +147,7 @@ python cli.py --remote
 | `/git [status\|diff\|log]` | `/g` | Execute zero-token local git operations with Monokai diffs |
 | `/usage` | `/u` | View session latency (TTFT), speed (tok/s), and credit quotas |
 | `/thought` | `/th` | Expand and inspect the reasoning steps of the last answer |
+| `/test-loop [cmd]` | `/loop`, `/tdd` | Run test suite and autonomously repair failures in a loop |
 | `/export [pr]` | `/exp` | Export session log to Markdown report or GitHub PR summary |
 | `/skills` | `/sk` | List all dynamic agent skills (symlinked from Obsidian) |
 | `/<skill-name>` | | Direct invocation of specialized agent skills (e.g. `/code-review`) |
@@ -230,6 +231,7 @@ agx/
 ├── test_remote.py   # Unit tests for Telegram remote bridge & concurrency
 ├── test_safety.py   # Unit tests for safety interception & inline approvals
 ├── test_subagent.py # Unit tests for subagent isolation & safety
+├── test_test_loop.py # Unit tests for autonomous test-and-repair loop
 └── test_web_tools.py # Unit tests for web search and url fetcher tools
 ```
 

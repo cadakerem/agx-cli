@@ -8,6 +8,7 @@ from rich.console import Console
 from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS
 from router import LLMRouter
 from agent import Agent
+from symlinks import load_skills
 from usage import TRACKER
 from ui import (
     print_banner,
@@ -149,7 +150,37 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         print_banner(agent.router.current_model, agent.workspace)
         console.print("[green]Session reset and screen cleared.[/green]\n")
     else:
-        console.print(f"[red]Unknown slash command: {raw_cmd}[/red]. Type /help for available commands.")
+        # Check if raw_cmd matches an installed or builtin skill
+        skills = load_skills()
+        skill_match = None
+        cmd_clean = raw_cmd.lstrip("/")
+        for s in skills:
+            if s["name"].lower() == cmd_clean:
+                skill_match = s
+                break
+
+        if skill_match:
+            console.print(f"[bold cyan]▲ Activated Skill:[/bold cyan] [bold yellow]{skill_match['name']}[/bold yellow] [dim]({skill_match.get('path', '')})[/dim]")
+            if skill_match.get("description"):
+                console.print(f"[dim]{skill_match['description']}[/dim]\n")
+
+            user_query = arg if arg else f"Explain how to use the {skill_match['name']} skill and what capabilities it provides."
+            skill_prompt = f"<SKILL>The user has explicitly invoked the ({skill_match['name']}) skill. You must strictly follow the instructions in this skill to process their request. Path: {skill_match['path']}\nQuery: {user_query}</SKILL>"
+
+            handler = UIStreamHandler()
+            agent.run_turn(
+                user_prompt=skill_prompt,
+                on_token=handler.on_token,
+                on_thought=handler.on_thought,
+                on_tool_start=handler.on_tool_start,
+                on_tool_delta=handler.on_tool_delta,
+                on_tool_finish=handler.on_tool_finish,
+                on_route_selected=handler.on_route_selected
+            )
+            handler.finish_turn()
+            return False
+
+        console.print(f"[red]Unknown slash command: {raw_cmd}[/red]. Type /help for available commands or /skills for agent skills.\n")
     return False
 
 def run_interactive(agent: Agent):

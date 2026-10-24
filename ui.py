@@ -121,8 +121,21 @@ class SlashCompleter(Completer):
     """
     Activates when user types '/'.
     Provides metadata descriptions, fuzzy prefix matching,
+    autocompletes built-in commands, installed & builtin skills,
     and autocompletes model IDs after '/model ' or '/mo '.
     """
+    def __init__(self):
+        super().__init__()
+        self._skills_cache = None
+
+    def get_skills(self):
+        if self._skills_cache is None:
+            try:
+                self._skills_cache = load_skills()
+            except Exception:
+                self._skills_cache = []
+        return self._skills_cache
+
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
         if not text.startswith("/"):
@@ -137,12 +150,22 @@ class SlashCompleter(Completer):
                     yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
             return
 
-        # Slash command completion
+        # Slash command and skill completion
         if " " not in text:
             typed = text.lower()
+            # 1. Built-in slash commands
             for cmd, desc in SLASH_COMMAND_DEFS.items():
                 if cmd.startswith(typed):
                     yield Completion(cmd, start_position=-len(text), display=cmd, display_meta=desc)
+
+            # 2. Installed & Built-in agent skills
+            for s in self.get_skills():
+                skill_cmd = f"/{s['name']}"
+                if skill_cmd.startswith(typed) and skill_cmd not in SLASH_COMMAND_DEFS:
+                    desc = s.get("description", "Agent Skill")
+                    if len(desc) > 60:
+                        desc = desc[:57] + "..."
+                    yield Completion(skill_cmd, start_position=-len(text), display=skill_cmd, display_meta=f"Skill • {desc}")
 
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
@@ -551,11 +574,31 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
     @kb.add('enter')
     def on_enter(event):
         b = event.current_buffer
-        # 1. If an autocomplete suggestion dropdown is active, auto-accept the top/current completion
+        # 1. If an autocomplete suggestion dropdown is active
         if b.complete_state and b.complete_state.completions:
-            comp = b.complete_state.current_completion or b.complete_state.completions[0]
-            b.apply_completion(comp)
-            return
+            if b.complete_state.current_completion is not None:
+                # User explicitly selected an item with arrow keys
+                b.apply_completion(b.complete_state.current_completion)
+                b.cancel_completion()
+            else:
+                top_cand = b.complete_state.completions[0]
+                cand_text = top_cand.text.lower()
+                typed = b.text.lower()
+
+                # Strictly verify prefix match before auto-accepting top completion
+                should_accept = False
+                if ' ' not in typed:
+                    if cand_text.startswith(typed):
+                        should_accept = True
+                else:
+                    parts = typed.split(maxsplit=1)
+                    arg = parts[1] if len(parts) > 1 else ""
+                    if arg and (cand_text.startswith(arg) or arg in cand_text):
+                        should_accept = True
+
+                if should_accept:
+                    b.apply_completion(top_cand)
+                b.cancel_completion()
 
         # 2. Or if buffer starts with '/' without space (e.g. user typed /mo or /usa directly)
         if b.text.startswith('/') and ' ' not in b.text and '\n' not in b.text:
@@ -569,6 +612,7 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
                     b.text = matches[0]
                     b.cursor_position = len(b.text)
 
+        # 3. Always validate and handle (execute) on Enter!
         b.validate_and_handle()
 
     @kb.add('escape', 'enter')

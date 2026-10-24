@@ -21,6 +21,7 @@ from prompt_toolkit.styles import Style
 from config import HISTORY_FILE, VERIFIED_CODING_MODELS
 from symlinks import load_skills, get_system_rules
 from usage import TRACKER
+from pacer import SmoothPacer
 
 # Ensure UTF-8 on Windows Console
 if hasattr(sys.stdout, 'reconfigure'):
@@ -120,83 +121,89 @@ class UIStreamHandler:
     def __init__(self):
         self.reasoning_buffer = ""
         self.content_buffer = ""
-        self.in_reasoning = False
         self.tool_start_time = 0
-        self.live: Optional[Live] = None
+        self.thinking_live: Optional[Live] = None
+        self.pacer = SmoothPacer()
 
     def on_route_selected(self, model_id: str, reason: str):
-        # Subtle inline route indicator
-        provider = "Nvidia" if "nvidia" in model_id.lower() else "Groq"
-        model_short = model_id.split("/")[-1]
-        console.print(f"[dim cyan]➔ {provider} ({model_short})[/dim cyan]")
+        # Model is shown on the bottom status toolbar; keep terminal stream clean
+        pass
 
     def on_reasoning(self, chunk: str):
-        if not self.in_reasoning:
-            self.in_reasoning = True
-            console.print("\n[dim cyan]╭─ Thinking ───────────────────────────────────────────╮[/dim cyan]")
-        
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
-        sys.stderr.write(f"\033[90m{clean_chunk}\033[0m")
-        sys.stderr.flush()
         self.reasoning_buffer += clean_chunk
+        
+        panel = Panel(
+            Text(self.reasoning_buffer, style="dim white"),
+            title="[dim cyan]Thinking[/dim cyan]",
+            title_align="left",
+            border_style="dim cyan",
+            box=ROUNDED
+        )
+
+        if self.thinking_live is None:
+            self.thinking_live = Live(
+                panel,
+                console=console,
+                transient=True,
+                refresh_per_second=12,
+                vertical_overflow="crop"
+            )
+            self.thinking_live.start()
+        else:
+            self.thinking_live.update(panel)
 
     def on_content(self, chunk: str):
-        if self.in_reasoning:
-            self.in_reasoning = False
-            sys.stderr.write("\n\033[90m╰──────────────────────────────────────────────────────╯\033[0m\n\n")
-            sys.stderr.flush()
+        # The thinking panel MUST vanish the moment real content starts streaming
+        if self.thinking_live is not None:
+            try:
+                self.thinking_live.stop()
+            except Exception:
+                pass
+            self.thinking_live = None
 
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.content_buffer += clean_chunk
-
-        # Render real-time markdown with bold headers and syntax highlighting
-        if self.live is None:
-            self.live = Live(
-                Markdown(self.content_buffer, code_theme="monokai"),
-                console=console,
-                refresh_per_second=15,
-                vertical_overflow="visible"
-            )
-            self.live.start()
-        else:
-            self.live.update(Markdown(self.content_buffer, code_theme="monokai"))
-
-    def stop_live(self):
-        if self.live is not None:
-            try:
-                self.live.update(Markdown(self.content_buffer, code_theme="monokai"))
-                self.live.stop()
-            except Exception:
-                pass
-            self.live = None
+        self.pacer.write_smooth(clean_chunk)
 
     def on_tool_start(self, name: str, args: dict):
-        self.stop_live()
+        if self.thinking_live is not None:
+            try:
+                self.thinking_live.stop()
+            except Exception:
+                pass
+            self.thinking_live = None
+
         self.tool_start_time = time.time()
         import json
         args_str = json.dumps(args, ensure_ascii=False)
-        if len(args_str) > 80:
-            args_str = args_str[:77] + "..."
-        # Antigravity CLI style tool execution line
-        console.print(f"[yellow]⚡ Running tool:[/yellow] [bold cyan]{name}[/bold cyan] [dim]{args_str}[/dim]")
+        if len(args_str) > 70:
+            args_str = args_str[:67] + "..."
+        console.print(f"[dim cyan]⚡ [tool] {name}[/dim cyan] [dim]{args_str}[/dim]")
 
     def on_tool_finish(self, name: str, result: str):
         duration = time.time() - self.tool_start_time
         lines = result.strip().splitlines()
-        first_line = lines[0] if lines else "Empty output"
-        if len(first_line) > 70:
-            first_line = first_line[:67] + "..."
-        console.print(f"[green]✔ Done:[/green] [dim]{name} ({duration:.2f}s) -> {first_line}[/dim]\n")
+        first_line = lines[0] if lines else "Done"
+        if len(first_line) > 65:
+            first_line = first_line[:62] + "..."
+        console.print(f"[dim green]✔ [tool] {name} ({duration:.2f}s) -> {first_line}[/dim green]")
 
     def finish_turn(self):
-        self.stop_live()
-        # Clean spacing, NO redundant message-end status spam
-        console.print()
+        if self.thinking_live is not None:
+            try:
+                self.thinking_live.stop()
+            except Exception:
+                pass
+            self.thinking_live = None
+
+        sys.stdout.write("\n\n")
+        sys.stdout.flush()
 
 def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> PromptSession:
     style = Style.from_dict({
-        "prompt": "bold #00f0ff",
-        "bottom-toolbar": "bg:#181818 #777777",
+        "prompt": "bold #00d7ff",
+        "bottom-toolbar": "bg:default default",
     })
     return PromptSession(
         history=FileHistory(str(HISTORY_FILE)),

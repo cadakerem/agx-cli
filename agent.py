@@ -7,13 +7,46 @@ from config import DEFAULT_MODEL
 from router import LLMRouter, RouterError
 from tools import TOOL_SCHEMAS, execute_tool
 from symlinks import get_system_rules, build_skills_summary
+from usage import TRACKER
 
 class Agent:
     def __init__(self, router: Optional[LLMRouter] = None):
         self.router = router or LLMRouter(current_model=DEFAULT_MODEL)
         self.messages: List[Dict[str, Any]] = []
         self.workspace = os.getcwd()
+        self.last_resolved_model: Optional[str] = None
         self.reset_session()
+
+    def get_model_display_name(self) -> str:
+        model_id = self.last_resolved_model
+        if not model_id:
+            if self.router.current_model != "auto":
+                model_id = self.router.current_model
+            else:
+                model_id = "openai/gpt-oss-120b"
+
+        model_lower = model_id.lower()
+        if "550b" in model_lower or "nemotron-3-ultra" in model_lower:
+            return "Nvidia (nemotron-550b)"
+        elif "120b" in model_lower or "gpt-oss-120b" in model_lower:
+            return "Groq (gpt-oss-120b)"
+        elif "qwen" in model_lower:
+            return "Groq (qwen-27b)"
+        elif "nano-omni-30b" in model_lower or "30b" in model_lower:
+            return "Nvidia (nemotron-30b)"
+        elif "nvidia" in model_lower:
+            short = model_id.split("/")[-1]
+            return f"Nvidia ({short})"
+        else:
+            short = model_id.split("/")[-1]
+            return f"Groq ({short})"
+
+    def get_quota_display(self) -> str:
+        grl = TRACKER.data.get("groq_rate_limits", {})
+        rem_req = grl.get("remaining_requests")
+        if rem_req is not None:
+            return f"{rem_req} req"
+        return "1000 req"
 
     def build_system_prompt(self) -> str:
         rules = get_system_rules()
@@ -79,6 +112,11 @@ Active Workspace: {self.workspace}
         resolved_model = self.router.current_model
         total_tokens = 0
 
+        def handle_route(model_id: str, reason: str):
+            self.last_resolved_model = model_id
+            if on_route_selected:
+                on_route_selected(model_id, reason)
+
         while iteration < max_tool_iterations:
             iteration += 1
 
@@ -88,8 +126,9 @@ Active Workspace: {self.workspace}
                 tools=TOOL_SCHEMAS,
                 on_content=on_content,
                 on_reasoning=on_reasoning,
-                on_route_selected=on_route_selected
+                on_route_selected=handle_route
             )
+            self.last_resolved_model = resolved_model
 
             # Build assistant message object
             assistant_msg: Dict[str, Any] = {"role": "assistant"}

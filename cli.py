@@ -24,22 +24,23 @@ def make_toolbar(agent: Agent):
     def toolbar():
         try:
             cols = shutil.get_terminal_size().columns
-            left = f" {agent.workspace} "
-            curr_model = agent.router.current_model
-            if curr_model == "auto":
-                model_name = "auto (Groq/Nvidia)"
-            else:
-                model_name = curr_model.split("/")[-1]
+            line = "─" * (cols - 1)
 
-            grl = TRACKER.data.get("groq_rate_limits", {})
-            rem_req = grl.get("remaining_requests", 1000)
-            right = f" {model_name} | {rem_req} req "
+            mode_label = "auto" if agent.router.current_model == "auto" else "manual"
+            model_label = agent.get_model_display_name()
+            quota_label = agent.get_quota_display()
 
-            padding = max(1, cols - len(left) - len(right) - 2)
+            raw_status = f"{mode_label} · {model_label} · {quota_label}"
+            padding = max(0, cols - len(raw_status) - 2)
+
             return HTML(
-                f'<style bg="#181818" fg="#888888">{left}</style>'
-                f'<style bg="#181818">{" " * padding}</style>'
-                f'<style bg="#181818" fg="#00f0ff"><b>{right}</b></style>'
+                f'<style fg="#555555">{line}</style>\n'
+                f'{" " * padding}'
+                f'<style fg="#00d75f">{mode_label}</style>'
+                f'<style fg="#666666"> · </style>'
+                f'<style fg="#aaaaaa">{model_label}</style>'
+                f'<style fg="#666666"> · </style>'
+                f'<style fg="#aaaaaa">{quota_label}</style>'
             )
         except Exception:
             return ""
@@ -65,6 +66,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             console.print(f"[yellow]Current routing mode:[/yellow] {agent.router.current_model}")
         else:
             agent.router.set_model(arg)
+            agent.last_resolved_model = arg if arg != "auto" else None
             console.print(f"[green]Active model set to:[/green] {arg}")
     elif cmd == "/skills":
         print_skills()
@@ -83,10 +85,14 @@ def run_interactive(agent: Agent):
     session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent))
     print_banner(agent.router.current_model, agent.workspace)
 
+    def get_prompt_message():
+        cols = shutil.get_terminal_size().columns
+        line = "─" * (cols - 1)
+        return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
+
     while True:
         try:
-            # Clean prompt, no redundant blank lines
-            user_input = session.prompt("❯ ").strip()
+            user_input = session.prompt(get_prompt_message).strip()
             if not user_input:
                 continue
 
@@ -110,10 +116,10 @@ def run_interactive(agent: Agent):
                 )
                 handler.finish_turn()
             except KeyboardInterrupt:
-                handler.stop_live()
+                handler.finish_turn()
                 console.print("\n[yellow][Turn interrupted by user][/yellow]\n")
             except Exception as e:
-                handler.stop_live()
+                handler.finish_turn()
                 console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
 
         except (KeyboardInterrupt, EOFError):
@@ -137,7 +143,7 @@ def run_print_mode(agent: Agent, prompt: str):
         )
         handler.finish_turn()
     except Exception as e:
-        handler.stop_live()
+        handler.finish_turn()
         console.print(f"[bold red]Error:[/bold red] {e}")
         sys.exit(1)
 

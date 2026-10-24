@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import time
 from datetime import datetime
@@ -9,6 +10,11 @@ from rich.table import Table
 from rich.text import Text
 from rich.box import ROUNDED
 
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8')
+
 USAGE_FILE = Path.home() / ".agx" / "usage.json"
 console = Console(legacy_windows=False)
 
@@ -16,6 +22,14 @@ class UsageTracker:
     def __init__(self):
         self.file_path = USAGE_FILE
         self.data = self._load()
+        self.session_metrics: Dict[str, Any] = {
+            "turns": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "ttft_samples": [],
+            "speed_samples": [],
+            "last_turn": None
+        }
 
     def _today_str(self) -> str:
         return datetime.now().strftime("%Y-%m-%d")
@@ -103,6 +117,22 @@ class UsageTracker:
             self.data["nvidia_credits"]["remaining_credits"] = max(0, init_c - self.data["nvidia_credits"]["used_credits"])
 
         self._save()
+
+    def record_turn_metrics(self, model_id: str, provider: str, prompt_tokens: int, completion_tokens: int, ttft_ms: float, tok_per_sec: float, duration_sec: float):
+        self.record_usage(provider, prompt_tokens + completion_tokens)
+        self.session_metrics["turns"] += 1
+        self.session_metrics["prompt_tokens"] += prompt_tokens
+        self.session_metrics["completion_tokens"] += completion_tokens
+        self.session_metrics["ttft_samples"].append(ttft_ms)
+        self.session_metrics["speed_samples"].append(tok_per_sec)
+        self.session_metrics["last_turn"] = {
+            "model_id": model_id,
+            "provider": provider,
+            "ttft_ms": round(ttft_ms, 1),
+            "tok_per_sec": round(tok_per_sec, 1),
+            "duration_sec": round(duration_sec, 2),
+            "tokens": prompt_tokens + completion_tokens
+        }
 
     def update_groq_headers(self, headers: Dict[str, str]):
         try:
@@ -222,5 +252,27 @@ class UsageTracker:
             Text(f"{self.data['total_tokens']:,}", style="bold")
         )
         console.print(act_table)
+
+        # 4. Session Latency & Throughput Panel
+        sm = self.session_metrics
+        turns = sm["turns"]
+        if turns > 0:
+            avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])
+            avg_speed = sum(sm["speed_samples"]) / len(sm["speed_samples"])
+            last = sm["last_turn"]
+
+            perf_table = Table(title="[bold blue]● Session Latency & Throughput (Live Performance)[/bold blue]", box=ROUNDED, border_style="blue")
+            perf_table.add_column("Metric", style="bold white")
+            perf_table.add_column("Value", style="bold cyan")
+            perf_table.add_column("Detail / Context", style="dim")
+
+            perf_table.add_row("Session Turns", str(turns), f"Prompt: {sm['prompt_tokens']:,} tok • Gen: {sm['completion_tokens']:,} tok")
+            perf_table.add_row("Avg TTFT (Time to First Token)", f"{avg_ttft:.1f} ms", "Latency before first streamed token")
+            perf_table.add_row("Avg Generation Speed", f"{avg_speed:.1f} tok/s", "Real-time token generation rate")
+            if last:
+                last_m_name = last["model_id"].split("/")[-1]
+                perf_table.add_row("Latest Turn Performance", f"{last['tok_per_sec']:.1f} tok/s", f"{last_m_name} ({last['provider']}) • {last['ttft_ms']:.0f}ms TTFT • {last['tokens']:,} tok in {last['duration_sec']}s")
+
+            console.print(perf_table)
 
 TRACKER = UsageTracker()

@@ -125,6 +125,9 @@ class LLMRouter:
                 if extra_body:
                     kwargs["extra_body"] = extra_body
 
+                t_start = time.time()
+                t_first_token: Optional[float] = None
+
                 raw_response = client.chat.completions.with_raw_response.create(**kwargs)
                 
                 if provider == "groq":
@@ -138,6 +141,9 @@ class LLMRouter:
                     delta = chunk.choices[0].delta
 
                     reasoning_chunk = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                    if t_first_token is None and (delta.content or reasoning_chunk or delta.tool_calls):
+                        t_first_token = time.time()
+
                     if reasoning_chunk:
                         full_reasoning += reasoning_chunk
                         if on_reasoning:
@@ -185,10 +191,26 @@ class LLMRouter:
                         "arguments": args
                     })
 
-                est_tokens = max(1, (len(last_user_prompt) + len(full_content) + len(full_reasoning)) // 4)
-                TRACKER.record_usage(provider, est_tokens)
+                t_end = time.time()
+                ttft_ms = max(1.0, ((t_first_token or t_end) - t_start) * 1000.0)
+                total_duration = max(0.001, t_end - t_start)
+                gen_duration = max(0.001, t_end - (t_first_token or t_start))
 
-                logger.info(f"Inference successful with {model_id} (content_len={len(full_content)}, reasoning_len={len(full_reasoning)}, tools={len(final_tool_calls)})")
+                est_prompt_tokens = max(1, len(last_user_prompt) // 4)
+                est_completion_tokens = max(1, (len(full_content) + len(full_reasoning)) // 4)
+                tok_per_sec = est_completion_tokens / gen_duration
+
+                TRACKER.record_turn_metrics(
+                    model_id=model_id,
+                    provider=provider,
+                    prompt_tokens=est_prompt_tokens,
+                    completion_tokens=est_completion_tokens,
+                    ttft_ms=ttft_ms,
+                    tok_per_sec=tok_per_sec,
+                    duration_sec=total_duration
+                )
+
+                logger.info(f"Inference successful with {model_id} (content_len={len(full_content)}, reasoning_len={len(full_reasoning)}, tools={len(final_tool_calls)}, ttft={ttft_ms:.1f}ms, speed={tok_per_sec:.1f}t/s)")
                 return full_content, full_reasoning, final_tool_calls, model_id
 
             except Exception as e:

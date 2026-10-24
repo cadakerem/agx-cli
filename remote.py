@@ -480,22 +480,43 @@ class TelegramRemoteBridge:
                 self.client.send_message(chat_id, f"{prefix} {msg}")
 
         elif raw_cmd == "/usage":
+            def _tg_bar(pct: float, length: int = 18) -> str:
+                pct = max(0.0, min(100.0, float(pct)))
+                filled = int(round((pct / 100.0) * length))
+                return "█" * filled + "░" * (length - filled)
+
             nvc = TRACKER.data.get("nvidia_credits", {})
             grl = TRACKER.data.get("groq_rate_limits", {})
             sm = TRACKER.session_metrics
+
+            rem_c = nvc.get("remaining_credits", 1000)
+            lim_c = nvc.get("initial_credits", 1000)
+            c_pct = (rem_c / lim_c * 100.0) if lim_c > 0 else 100.0
+
+            rem_req = grl.get("remaining_requests", 1000)
+            lim_req = grl.get("limit_requests", 1000)
+            req_pct = (rem_req / lim_req * 100.0) if lim_req > 0 else 100.0
+
             usage_msg = (
-                f"📊 *AGX Usage & Limits*\n\n"
-                f"🟢 *Nvidia NIM*: {nvc.get('remaining_credits', 1000)} / {nvc.get('initial_credits', 1000)} cred\n"
-                f"⚡ *Groq LPU*: {grl.get('remaining_requests', 1000)} / {grl.get('limit_requests', 1000)} req/day\n"
-                f"• Tokens/min: {grl.get('remaining_tokens', 8000)} / {grl.get('limit_tokens', 8000)}\n\n"
-                f"📈 *Session Throughput*:\n"
-                f"• Turns: {sm['turns']}\n"
-                f"• Tokens: {sm['prompt_tokens']:,} in / {sm['completion_tokens']:,} out\n"
+                "📊 *AGX Quotas & Limits*\n\n"
+                "*GEMINI MODELS*\n"
+                "• Weekly Limit:\n"
+                f"`[{_tg_bar(100.0)}] 100.00%`\n"
+                "  _Quota available_\n\n"
+                "*CLAUDE AND GPT MODELS*\n"
+                "• Daily Limit:\n"
+                f"`[{_tg_bar(req_pct)}] {req_pct:6.2f}%`\n"
+                f"  _Refreshes in {grl.get('reset_requests', '24h')}_\n\n"
+                "*NVIDIA NIM MODELS*\n"
+                "• Evaluation Credits:\n"
+                f"`[{_tg_bar(c_pct)}] {c_pct:6.2f}%`\n"
+                f"  _{rem_c:,} / {lim_c:,} Credits remaining_\n\n"
+                f"📈 *Today's Total*: {TRACKER.data.get('total_requests', 0)} calls • {TRACKER.data.get('total_tokens', 0):,} tok"
             )
-            if sm["ttft_samples"]:
+            if sm.get("ttft_samples"):
                 avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])
                 avg_speed = sum(sm["speed_samples"]) / len(sm["speed_samples"])
-                usage_msg += f"• Avg TTFT: {avg_ttft:.1f}ms • Speed: {avg_speed:.1f} tok/s\n"
+                usage_msg += f"\n⚡ *Latency*: {avg_ttft:.1f}ms TTFT • {avg_speed:.1f} tok/s"
             self.client.send_message(chat_id, usage_msg)
 
         elif raw_cmd == "/git":

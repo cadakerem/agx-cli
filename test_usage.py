@@ -1,0 +1,90 @@
+import io
+import re
+import unittest
+from unittest.mock import MagicMock, patch
+import sys
+from pathlib import Path
+
+# Add agx to path
+sys.path.insert(0, str(Path(__file__).parent))
+
+from usage import UsageTracker
+from rich.console import Console
+
+def strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", text)
+
+class TestUsageQuotaBars(unittest.TestCase):
+    def setUp(self):
+        self.tracker = UsageTracker()
+
+    def test_quota_bar_formatting(self):
+        """Verify that _render_quota_bar outputs the expected Unicode blocks and formatting."""
+        buf = io.StringIO()
+        test_console = Console(file=buf, legacy_windows=False, force_terminal=True, width=100)
+
+        with patch("usage.console", test_console):
+            self.tracker._render_quota_bar(
+                label="Weekly Limit Remaining",
+                percent=68.04,
+                refresh_text="Refreshes in 144h 12m",
+                bar_len=50
+            )
+
+        output = strip_ansi(buf.getvalue())
+        self.assertIn("Weekly Limit Remaining", output)
+        self.assertIn("68.04%", output)
+        self.assertIn("Refreshes in 144h 12m", output)
+        # Verify Unicode block characters
+        self.assertIn("█", output)
+        self.assertIn("░", output)
+
+    def test_render_usage_panel_groups(self):
+        """Verify that render_usage_panel prints all Antigravity model groups."""
+        buf = io.StringIO()
+        test_console = Console(file=buf, legacy_windows=False, force_terminal=True, width=100)
+
+        with patch("usage.console", test_console):
+            self.tracker.render_usage_panel()
+
+        output = strip_ansi(buf.getvalue())
+        self.assertIn("GEMINI MODELS", output)
+        self.assertIn("CLAUDE AND GPT MODELS", output)
+        self.assertIn("NVIDIA NIM MODELS", output)
+        self.assertIn("TODAY'S USAGE SUMMARY", output)
+        self.assertIn("Weekly Limit Remaining", output)
+        self.assertIn("Five Hour Limit Remaining", output)
+        self.assertIn("Evaluation Credits Remaining", output)
+
+    def test_record_usage_and_credits(self):
+        """Test recording usage decrements Nvidia credits and increments request count."""
+        init_credits = self.tracker.data.get("nvidia_credits", {}).get("remaining_credits", 1000)
+        init_reqs = self.tracker.data.get("total_requests", 0)
+
+        self.tracker.record_usage("nvidia", 150)
+
+        self.assertEqual(self.tracker.data["total_requests"], init_reqs + 1)
+        self.assertEqual(
+            self.tracker.data["nvidia_credits"]["remaining_credits"],
+            max(0, init_credits - 1)
+        )
+
+    def test_groq_headers_update(self):
+        """Test rate limit header parsing updates live capacity metrics."""
+        headers = {
+            "x-ratelimit-remaining-requests": "950",
+            "x-ratelimit-limit-requests": "1000",
+            "x-ratelimit-remaining-tokens": "7200",
+            "x-ratelimit-limit-tokens": "8000",
+            "x-ratelimit-reset-requests": "12h",
+            "x-ratelimit-reset-tokens": "30s"
+        }
+        self.tracker.update_groq_headers(headers)
+        grl = self.tracker.data["groq_rate_limits"]
+        self.assertEqual(grl["remaining_requests"], 950)
+        self.assertEqual(grl["remaining_tokens"], 7200)
+        self.assertEqual(grl["reset_requests"], "12h")
+        self.assertEqual(grl["reset_tokens"], "30s")
+
+if __name__ == "__main__":
+    unittest.main()

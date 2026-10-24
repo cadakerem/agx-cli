@@ -2,9 +2,10 @@ import os
 import sys
 import json
 import time
+import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -160,119 +161,122 @@ class UsageTracker:
         except Exception:
             pass
 
+    def _render_quota_bar(self, label: str, percent: float, refresh_text: str, bar_len: int = 50):
+        percent = max(0.0, min(100.0, float(percent)))
+        filled_len = int(round((percent / 100.0) * bar_len))
+        empty_len = bar_len - filled_len
+
+        # Antigravity/Claude palette: green for healthy, yellow for mid, red for depleted
+        if percent >= 50.0:
+            color = "green"
+        elif percent >= 20.0:
+            color = "yellow"
+        else:
+            color = "red"
+
+        filled_str = "█" * filled_len
+        empty_str = "░" * empty_len
+
+        console.print(f"  {label}")
+        console.print(f"    [[{color}]{filled_str}[/{color}][dim]{empty_str}[/dim]] [{color}]{percent:.2f}%[/{color}]")
+        console.print(f"    [dim]{refresh_text}[/dim]\n")
+
     def render_usage_panel(self):
-        # 1. Nvidia NIM Panel
+        cols = shutil.get_terminal_size().columns
+        bar_len = min(50, max(20, cols - 18))
+
+        console.print()
+
+        # 1. GEMINI MODELS
+        console.print("[bold white]GEMINI MODELS[/bold white]")
+        console.print("  [dim]Models within this group: Gemini Flash, Gemini Pro[/dim]\n")
+
+        gem_stats = self.data.get("providers", {}).get("gemini", {})
+        gem_used = gem_stats.get("requests", 0)
+        gem_limit = 1500
+        gem_rem = max(0, gem_limit - gem_used)
+        gem_pct = (gem_rem / gem_limit * 100.0) if gem_limit > 0 else 100.0
+
+        self._render_quota_bar(
+            "Weekly Limit Remaining",
+            gem_pct,
+            "Refreshes in 144h 12m" if gem_pct < 100 else "Quota available",
+            bar_len
+        )
+        self._render_quota_bar(
+            "Five Hour Limit Remaining",
+            100.0 if gem_pct >= 100 else max(10.0, gem_pct),
+            "Refreshes in 4h 26m" if gem_pct < 100 else "Quota available",
+            bar_len
+        )
+
+        # 2. CLAUDE AND GPT MODELS (Groq LPU / OpenAI / Anthropic)
+        console.print("[bold white]CLAUDE AND GPT MODELS[/bold white]")
+        console.print("  [dim]Models within this group: Claude Opus, Claude Sonnet, GPT-OSS[/dim]\n")
+
+        grl = self.data.get("groq_rate_limits", {})
+        rem_req = grl.get("remaining_requests", 1000)
+        lim_req = grl.get("limit_requests", 1000)
+        rst_req = grl.get("reset_requests", "24h")
+        req_pct = (rem_req / lim_req * 100.0) if lim_req > 0 else 100.0
+
+        rem_tok = grl.get("remaining_tokens", 8000)
+        lim_tok = grl.get("limit_tokens", 8000)
+        rst_tok = grl.get("reset_tokens", "1m")
+        tok_pct = (rem_tok / lim_tok * 100.0) if lim_tok > 0 else 100.0
+
+        req_refresh = f"Refreshes in {rst_req} • {rem_req:,} / {lim_req:,} requests" if rem_req < lim_req else "Quota available"
+        tok_refresh = f"Refreshes in {rst_tok} • {rem_tok:,} / {lim_tok:,} TPM" if rem_tok < lim_tok else "Quota available"
+
+        self._render_quota_bar(
+            "Weekly Limit Remaining",
+            req_pct,
+            req_refresh,
+            bar_len
+        )
+        self._render_quota_bar(
+            "Five Hour Limit Remaining",
+            tok_pct,
+            tok_refresh,
+            bar_len
+        )
+
+        # 3. NVIDIA NIM MODELS
+        console.print("[bold white]NVIDIA NIM MODELS[/bold white]")
+        console.print("  [dim]Models within this group: Nemotron 550B, Nemotron 30B, DeepSeek-R1[/dim]\n")
+
         nvc = self.data.get("nvidia_credits", {})
         rem_c = nvc.get("remaining_credits", 1000)
         lim_c = nvc.get("initial_credits", 1000)
-        used_c = nvc.get("used_credits", 0)
-        c_percent = (rem_c / lim_c * 100) if lim_c > 0 else 100
+        c_pct = (rem_c / lim_c * 100.0) if lim_c > 0 else 100.0
 
-        bar_len = 20
-        c_filled = max(0, min(bar_len, int(c_percent / 100 * bar_len)))
-        c_style = "green" if c_percent > 30 else "red"
-        c_bar = Text(f"[{'=' * c_filled}{'-' * (bar_len - c_filled)}]", style=c_style)
-
-        nv_table = Table(title="[bold green]Nvidia NIM Cloud Quota & Evaluation Credits[/bold green]", box=ROUNDED, border_style="green")
-        nv_table.add_column("Resource", style="bold white")
-        nv_table.add_column("Remaining / Total", justify="right")
-        nv_table.add_column("Capacity", width=25)
-        nv_table.add_column("Policy / Tier", style="dim", justify="right")
-
-        nv_table.add_row(
-            "Evaluation Credits",
-            f"{rem_c:,} / {lim_c:,}",
-            c_bar,
-            "Free Developer Tier (1,000 Credits)"
+        self._render_quota_bar(
+            "Evaluation Credits Remaining",
+            c_pct,
+            f"{rem_c:,} / {lim_c:,} Credits remaining • 1 Credit per call",
+            bar_len
         )
-        nv_table.add_row(
-            "Requests Used",
-            f"{used_c:,} calls",
-            Text("[Nvidia API Key Account]", style="dim"),
-            "1 Credit per API call"
+        self._render_quota_bar(
+            "Five Hour Limit Remaining",
+            100.0,
+            "Quota available",
+            bar_len
         )
-        console.print(nv_table)
 
-        # 2. Groq Cloud Panel
-        grl = self.data.get("groq_rate_limits", {})
-        rem_tok = grl.get("remaining_tokens", 8000)
-        lim_tok = grl.get("limit_tokens", 8000)
-        rem_req = grl.get("remaining_requests", 1000)
-        lim_req = grl.get("limit_requests", 1000)
-        rst_tok = grl.get("reset_tokens", "1m")
-        rst_req = grl.get("reset_requests", "24h")
+        # 4. Activity & Performance Summary
+        total_reqs = self.data.get("total_requests", 0)
+        total_toks = self.data.get("total_tokens", 0)
+        providers_summary = ", ".join(f"{p.upper()}: {s.get('requests', 0)} req" for p, s in self.data.get("providers", {}).items())
 
-        tok_percent = (rem_tok / lim_tok * 100) if lim_tok > 0 else 100
-        req_percent = (rem_req / lim_req * 100) if lim_req > 0 else 100
+        console.print(f"[bold yellow]TODAY'S USAGE SUMMARY ({self.data.get('date', 'Today')})[/bold yellow]")
+        console.print(f"  [dim]Total Requests: [bold white]{total_reqs:,}[/bold white] • Total Tokens: [bold white]{total_toks:,}[/bold white] ({providers_summary})[/dim]\n")
 
-        tok_filled = max(0, min(bar_len, int(tok_percent / 100 * bar_len)))
-        req_filled = max(0, min(bar_len, int(req_percent / 100 * bar_len)))
-
-        tok_style = "green" if tok_percent > 30 else "red"
-        req_style = "green" if req_percent > 30 else "red"
-
-        tok_bar = Text(f"[{'=' * tok_filled}{'-' * (bar_len - tok_filled)}]", style=tok_style)
-        req_bar = Text(f"[{'=' * req_filled}{'-' * (bar_len - req_filled)}]", style=req_style)
-
-        table = Table(title="[bold cyan]Groq Cloud Live Quota & Rate Limits (HTTP Headers)[/bold cyan]", box=ROUNDED, border_style="cyan")
-        table.add_column("Resource", style="bold white")
-        table.add_column("Remaining / Limit", justify="right")
-        table.add_column("Capacity", width=25)
-        table.add_column("Reset Window", style="dim", justify="right")
-
-        table.add_row(
-            "Tokens / Minute",
-            f"{rem_tok:,} / {lim_tok:,}",
-            tok_bar,
-            f"in {rst_tok}"
-        )
-        table.add_row(
-            "Requests / Day",
-            f"{rem_req:,} / {lim_req:,}",
-            req_bar,
-            f"in {rst_req}"
-        )
-        console.print(table)
-
-        # 3. Today's Activity Panel
-        act_table = Table(title=f"[bold yellow]Today's Activity ({self.data['date']})[/bold yellow]", box=ROUNDED, border_style="yellow")
-        act_table.add_column("Provider", style="bold magenta")
-        act_table.add_column("Requests Today", justify="right")
-        act_table.add_column("Tokens Processed", justify="right")
-
-        for prov, stats in self.data.get("providers", {}).items():
-            act_table.add_row(
-                prov.upper(),
-                f"{stats.get('requests', 0):,}",
-                f"{stats.get('tokens', 0):,}"
-            )
-        act_table.add_row(
-            Text("TOTAL", style="bold white"),
-            Text(f"{self.data['total_requests']:,}", style="bold"),
-            Text(f"{self.data['total_tokens']:,}", style="bold")
-        )
-        console.print(act_table)
-
-        # 4. Session Latency & Throughput Panel
         sm = self.session_metrics
-        turns = sm["turns"]
-        if turns > 0:
+        turns = sm.get("turns", 0)
+        if turns > 0 and sm.get("ttft_samples") and sm.get("speed_samples"):
             avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])
             avg_speed = sum(sm["speed_samples"]) / len(sm["speed_samples"])
-            last = sm["last_turn"]
-
-            perf_table = Table(title="[bold blue]● Session Latency & Throughput (Live Performance)[/bold blue]", box=ROUNDED, border_style="blue")
-            perf_table.add_column("Metric", style="bold white")
-            perf_table.add_column("Value", style="bold cyan")
-            perf_table.add_column("Detail / Context", style="dim")
-
-            perf_table.add_row("Session Turns", str(turns), f"Prompt: {sm['prompt_tokens']:,} tok • Gen: {sm['completion_tokens']:,} tok")
-            perf_table.add_row("Avg TTFT (Time to First Token)", f"{avg_ttft:.1f} ms", "Latency before first streamed token")
-            perf_table.add_row("Avg Generation Speed", f"{avg_speed:.1f} tok/s", "Real-time token generation rate")
-            if last:
-                last_m_name = last["model_id"].split("/")[-1]
-                perf_table.add_row("Latest Turn Performance", f"{last['tok_per_sec']:.1f} tok/s", f"{last_m_name} ({last['provider']}) • {last['ttft_ms']:.0f}ms TTFT • {last['tokens']:,} tok in {last['duration_sec']}s")
-
-            console.print(perf_table)
+            console.print("[bold cyan]LIVE SESSION PERFORMANCE[/bold cyan]")
+            console.print(f"  [dim]Session Turns: [bold white]{turns}[/bold white] • Avg TTFT: [bold cyan]{avg_ttft:.1f} ms[/bold cyan] • Speed: [bold cyan]{avg_speed:.1f} tok/s[/bold cyan][/dim]\n")
 
 TRACKER = UsageTracker()

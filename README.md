@@ -1,93 +1,230 @@
-# AGX — Antigravity Terminal Agent (Nvidia NIM & Groq Router)
+# ⚡ AGX — Autonomous Antigravity Terminal Agent & Remote Bridge
 
-> Autonomous, zero-cost CLI coding agent replicating Google Antigravity (`agy`) terminal experience, powered by 550B Nvidia NIM & Groq models with local tool calling and symlinked Obsidian skills.
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Groq LPU](https://img.shields.io/badge/Groq%20LPU-250%2B%20tok%2Fs-F55036?logo=groq&logoColor=white)](https://groq.com/)
+[![Nvidia NIM](https://img.shields.io/badge/Nvidia%20Cloud-Nemotron%20550B-76B900?logo=nvidia&logoColor=white)](https://build.nvidia.com/)
+[![Telegram](https://img.shields.io/badge/Telegram%20Remote-Dual--Screen-26A5E4?logo=telegram&logoColor=white)](https://telegram.org/)
+[![Whisper](https://img.shields.io/badge/Groq%20Whisper-0.3s%20Voice-green)](https://groq.com/)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
----
-
-## ⚡ Overview
-
-When your Gemini 3.1 Pro or cloud quota runs out, running large coding models (32B–70B) locally on an 8 GB VRAM GPU (like RTX 3060 Ti) causes severe PCIe/system RAM bottlenecks (dropping inference to 2–3 tokens/second). 
-
-**AGX** solves this completely:
-1. **Antigravity CLI (`agy`) Look & Feel:** Interactive REPL, Rich streaming markdown, syntax highlighting, separate collapsible thinking/reasoning panels, and slash commands.
-2. **Elite Verified Models (No "Tırt" Models):**
-   - **Primary Heavy Coding:** `nvidia/nemotron-3-ultra-550b-a55b` (550B MoE giant running on Nvidia Cloud, full OpenAI function calling, proven O(N) algorithmic coding).
-   - **Fast High-Throughput Fallback:** `groq:llama-3.3-70b-versatile` (300+ tok/s).
-3. **Autonomous Local Tools:**
-   - `read_file`: Line range pagination and inspection.
-   - `write_file`: UTF-8 safe file creation/rewrite.
-   - `edit_file`: Precise substring replacement.
-   - `run_command`: Subprocess PowerShell command execution.
-   - `list_dir`: Directory exploration.
-4. **Symlinked Obsidian Ecosystem:**
-   - `skills/` linked to `~/ObsidianVault/AI-Agent-System/skills` via NTFS junction.
-   - `rules/` linked to `~/ObsidianVault/AI-Brain` via NTFS junction.
-   - Rules and skills update in real-time without syncing or manual copies.
+> **AGX** is a high-throughput, autonomous CLI pair-programming agent replicating the **Google Antigravity (`agy`)** terminal experience. Engineered with a credit-saving hybrid router (Nvidia 550B & Groq 120B), isolated sub-agent research workers (Qwen 27B), and a zero-latency, concurrent Telegram remote-control bridge with voice note transcription.
 
 ---
 
-## 🚀 Usage
+## 🌟 Highlights
 
-### 1. Launch Interactive Session (like `agy`)
-From any directory or terminal:
-```bash
-agx
-```
-or
-```bash
-agy-free
-```
+* **🏎️ Ultra-Fast Hybrid Routing:** 
+  * **Groq 120B LPU (`openai/gpt-oss-120b`):** 250+ tok/s, zero credit cost, high-IQ reasoning for general conversation, architectural planning, and light code edits.
+  * **Nvidia Nemotron 550B MoE (`nvidia/nemotron-3-ultra-550b-a55b`):** Deep reasoning giant on Nvidia Cloud for complex multi-file implementations, heavy algorithms, and full-stack rewrites.
+  * **Credit Shield:** Smart intent classifier detects queries requiring 550B and immediately reverts to free Groq 120B on subsequent turns, protecting scarce Nvidia credits.
+* **🤖 Native Read-Only Sub-Agent Worker (`invoke_subagent`):**
+  * Powered by **Qwen 27B (`qwen/qwen3.8-27b`)** on Groq LPU (300+ tok/s, 0 credits).
+  * Investigates multi-file codebases, reads large log traces, and returns distilled 3-line summaries without polluting the parent agent's context or exceeding Groq's 8,000 TPM limit.
+* **📡 Dual-Screen Telegram Remote Bridge (`/remote`):**
+  * **True Concurrent Execution:** Desktop terminal input and mobile Telegram bot (`@your_agx_bot`) operate simultaneously via a non-blocking daemon thread.
+  * **Full Live Mirroring:** Thoughts (`Thought for X.Xs`), tool execution indicators (`● Explored`, `● Edited`), and Markdown streams render on both the terminal and Telegram in real-time.
+  * **🎙️ Voice Note Input (0 LLM Tokens):** Send voice memos from Telegram; transcribed in ~0.3s using Groq Whisper (`whisper-large-v3`) with zero LLM text token consumption.
+  * **Thread-Safe Turn Locking:** Thread-safe interruption (`__REMOTE_ACTIVE__`) protects user input buffers (`_interrupted_input`) from cursor/prompt collisions.
+* **🎨 Vibrant High-Contrast Antigravity Typography:**
+  * High-contrast **Dracula / OneDark** palette (`#f8f8f2` body prose, `#f1fa8c` warm yellow bold, `#50fa7b` neon green code, `#8be9fd` cyan numbering, `#bd93f9` purple headers).
+  * Multi-level bullet indentation and full-width terminal dividers.
+* **🐙 Zero-Quota Git Integration (`/git`):**
+  * Instant status tables, Monokai syntax-highlighted diffs, commit logs, and push commands executed locally without invoking LLM tokens.
+* **📂 Workspace-Aware `@` File Autocomplete:**
+  * Type `@` anywhere in the prompt to search workspace files with live byte sizes and optional line-range slicing (`@server.py:20-60`).
+* **📊 Real-Time Telemetry & Quota Dashboard (`/usage`):**
+  * Millisecond-accurate TTFT (Time-to-First-Token), throughput (tok/s), and live quota counters (`{rem_req} req · {rem_cred} cred`).
 
-### 2. Print / One-Shot Mode (like `agy -p`)
-```bash
-agx -p "Refactor src/utils.py to use generator expressions"
-```
+---
 
-### 3. Switch Models On The Fly
-```bash
-agx -m "groq:llama-3.3-70b-versatile"
+## 🏛️ System Architecture
+
+```
+                    ┌────────────────────────────┐
+                    │      Desktop Terminal      │
+                    │   (PromptToolkit + Rich)   │
+                    └──────────────┬─────────────┘
+                                   │
+               ┌───────────────────┴───────────────────┐
+               │                                       │
+               ▼                                       ▼
+    ┌──────────────────────┐               ┌──────────────────────┐
+    │  Interactive Prompt  │               │   Telegram Bridge    │
+    │  (@ Autocomplete)    │               │   (Groq Whisper)     │
+    └──────────┬───────────┘               └──────────┬───────────┘
+               │                                       │
+               └───────────────────┬───────────────────┘
+                                   │
+                         [turn_lock Concurrency]
+                                   │
+                                   ▼
+                   ┌───────────────────────────────┐
+                   │       AGX Agent Core          │
+                   │  (System Prompt + AI-Hafıza)  │
+                   └───────────────┬───────────────┘
+                                   │
+               ┌───────────────────┴───────────────────┐
+               │                                       │
+               ▼                                       ▼
+  ┌─────────────────────────┐             ┌─────────────────────────┐
+  │   Smart Intent Router   │             │   Sub-Agent Delegate    │
+  │                         │             │   (invoke_subagent)     │
+  │  • Groq 120B (Free LPU) │             │  • Qwen 27B (300+ t/s)  │
+  │  • Nvidia 550B (Cloud)  │             │  • Read-Only Sandboxed  │
+  │  • Automatic Revert     │             │  • Context Preserving   │
+  └────────────┬────────────┘             └────────────┬────────────┘
+               │                                       │
+               └───────────────────┬───────────────────┘
+                                   │
+                                   ▼
+                 ┌───────────────────────────────────┐
+                 │          Tool Dispatcher          │
+                 │  read_file | write_file | edit_file│
+                 │     run_command | list_dir        │
+                 └───────────────────────────────────┘
 ```
 
 ---
 
-## ⌨️ Slash Commands
+## 🚀 Quick Start
 
-| Command | Action |
-|---|---|
-| `/help` | Display available commands |
-| `/models` | View verified coding models and live status |
-| `/model <id>` | Switch active model on the fly |
-| `/skills` | Inspect all symlinked Obsidian agent skills |
-| `/rules` | View active rules from `Rules.md` |
-| `/clear` | Clear terminal and reset session |
-| `/exit` or `/quit` | Exit session |
+### 1. Prerequisites & Installation
+
+```bash
+# Clone the repository
+git clone https://github.com/cadakerem/Sandbox.git
+cd Sandbox/agx
+
+# Install required dependencies
+pip install openai rich prompt_toolkit requests python-dotenv
+```
+
+### 2. Environment Configuration
+
+Create or populate `~/.agx/keys.json` or your system environment variables:
+
+```bash
+# Required for primary high-speed chat & sub-agents (Free Tier)
+export GROQ_API_KEY="gsk_..."
+
+# Required for 550B heavy coding & architecture (1000 Free Credits)
+export NVIDIA_API_KEY="nvapi-..."
+
+# Optional: Required for Telegram Remote Control Bridge
+export TELEGRAM_BOT_TOKEN="1234567890:ABC..."
+export TELEGRAM_CHAT_ID="5716841896"
+```
+
+### 3. Launching AGX
+
+```bash
+# Interactive REPL session
+python cli.py
+
+# One-shot command execution
+python cli.py -p "Audit agx/router.py for error handling and summarize findings"
+
+# Start directly with Telegram Remote Bridge active
+python cli.py --remote
+```
 
 ---
 
-## 🛠️ Architecture
+## ⌨️ Slash Commands & Hotkeys
+
+| Command | Shortcut | Description |
+|---|---|---|
+| `/help` | `/h` | Display the interactive help manual and available commands |
+| `/remote` | `/rc`, `/tele` | Toggle concurrent Telegram remote bridge on/off |
+| `/model [id]` | `/mod`, `/mo` | Open verified model selection menu or switch model directly |
+| `/git [status\|diff\|log]` | `/g` | Execute zero-token local git operations with Monokai diffs |
+| `/usage` | `/u` | View session latency (TTFT), speed (tok/s), and credit quotas |
+| `/thought` | `/th` | Expand and inspect the reasoning steps of the last answer |
+| `/export [pr]` | `/exp` | Export session log to Markdown report or GitHub PR summary |
+| `/skills` | `/sk` | List all dynamic agent skills (symlinked from Obsidian) |
+| `/<skill-name>` | | Direct invocation of specialized agent skills (e.g. `/code-review`) |
+| `/rules` | `/ru` | Display active global operating rules loaded from `Rules.md` |
+| `/history` | `/hi` | View interactive session message log table |
+| `/resume [id]` | `/res` | Restore previous session state from JSONL storage |
+| `/clear` | `/cls` | Clear console screen and initialize a clean conversation turn |
+| `/exit` | `/quit`, `/q` | Exit AGX session safely saving all state |
+
+> **Interactive Tab-Completion:**
+> * Type `/mo` and press **Enter** to instantly open the model selector.
+> * Type `@` anywhere in the prompt to search and inject workspace files with line slicing (`@agent.py:10-50`).
+
+---
+
+## 🤖 Sub-Agent Delegation (`invoke_subagent`)
+
+When tackling complex queries across multiple files, the parent agent delegates exploratory searches to an isolated sub-agent:
+
+```python
+# Invoked autonomously by the Agent
+invoke_subagent(
+    task="Inspect agx/router.py and find all references to model_override",
+    role="Code Auditor"
+)
+```
+
+* **Speed & Cost:** Runs on **Qwen 27B** via Groq at 300+ tok/s with **0 Nvidia credits**.
+* **Sandboxed Security:** Strictly limited to `read_file`, `list_dir`, and `run_command`. Cannot modify files or trigger recursive sub-agents.
+* **Context Isolation:** Reads hundreds of lines of code, extracts the exact 3 lines needed, and returns a clean Markdown report back to the parent agent.
+
+---
+
+## 📡 Telegram Remote Bridge (`/remote`)
+
+Step away from your desk while your coding agent continues working.
+
+1. In your terminal, type `/remote` or run with `--remote`.
+2. Open Telegram and message your bot (`@your_agx_bot`):
+   * Send a voice note: *"Testleri çalıştırıp sonucu bana söyler misin?"*
+   * Send a prompt: *"TetherPad projesinde websocket portunu 8080 olarak ayarla"*
+3. Both your terminal and your phone stay 100% synchronized in real-time.
+
+---
+
+## 🧪 Verification & Testing
+
+AGX includes a comprehensive unit test suite with mock providers for deterministic, zero-cost CI/CD testing:
+
+```bash
+# Run Sub-Agent tests (permissions, model_override, credit protection)
+python -m unittest test_subagent.py
+
+# Run Remote Bridge tests (Telegram, voice transcription, turn locking)
+python -m unittest test_remote.py
+```
 
 ```
-[User Terminal: agx]
-        │
-        ├── UI Engine (Rich + PromptToolkit)
-        │       ├── Antigravity Banner & Status
-        │       ├── Thinking/Reasoning Stream Panel
-        │       └── Streaming Markdown Output
-        │
-        ├── Agent Orchestrator
-        │       ├── Context & History Manager
-        │       ├── Dynamic System Prompt (Rules.md + Skills)
-        │       └── Multi-Turn Tool Execution Loop
-        │
-        ├── Router Engine
-        │       ├── Primary: Nvidia NIM (Nemotron-3 Ultra 550B)
-        │       └── Fallback: Groq (Llama 3.3 70B / Qwen 2.5 Coder 32B)
-        │
-        └── Local Tool Dispatcher
-                └── read_file | write_file | edit_file | run_command | list_dir
+Ran 15 tests in 1.706s
+OK
+```
+
+---
+
+## 📂 Project Structure
+
+```
+agx/
+├── agent.py         # Autonomous agent turn-loop, persistence & system prompt
+├── cli.py           # Interactive REPL, prompt_toolkit loop & slash command runner
+├── config.py        # Verified coding models, API keys & environment paths
+├── pacer.py         # Dracula/OneDark real-time Markdown streamer & typography
+├── remote.py        # Concurrent Telegram bridge & Groq Whisper voice integration
+├── router.py        # Smart intent classifier, credit shield & model fallback engine
+├── subagent.py      # Qwen 27B read-only sub-agent delegation worker
+├── symlinks.py      # NTFS junction manager for Obsidian rules & skills
+├── tools.py         # Local tool implementations & function schemas
+├── ui.py            # Rich terminal panels, autocomplete & live indicators
+├── usage.py         # Session metrics tracker (TTFT, tok/s, credit usage)
+├── test_remote.py   # Unit tests for Telegram remote bridge & concurrency
+└── test_subagent.py # Unit tests for subagent isolation & safety
 ```
 
 ---
 
 ## 📜 License
-MIT License.
+
+Distributed under the MIT License. Built with ❤️ for advanced agentic pair-programming.

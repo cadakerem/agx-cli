@@ -124,6 +124,18 @@ class TelegramClient:
         except Exception:
             return []
 
+    def get_file(self, file_id: str) -> Dict[str, Any]:
+        """Gets Telegram file metadata including file_path."""
+        res = self._post("getFile", {"file_id": file_id})
+        return res.get("result", {})
+
+    def download_file_bytes(self, file_path: str) -> bytes:
+        """Downloads file binary bytes from Telegram Bot API."""
+        url = f"https://api.telegram.org/file/bot{self.bot_token}/{file_path}"
+        req = urllib.request.Request(url, headers={"User-Agent": "AGX-Telegram-Bridge"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read()
+
 class TelegramRemoteBridge:
     """
     On-Demand Telegram bridge connecting an AGX Agent to mobile Telegram chat.
@@ -167,13 +179,14 @@ class TelegramRemoteBridge:
             f"📁 *Workspace*: `{self.agent.workspace}`\n"
             f"🧠 *Model*: `{self.agent.get_model_display_name()}`\n"
             f"🆔 *Session*: `{self.agent.session_id}`\n\n"
-            f"Type your coding prompt directly, or use commands:\n"
-            f"• `/status` – Session & model state\n"
-            f"• `/model <id>` – Switch AI model\n"
-            f"• `/git <status|diff|log>` – Run git\n"
-            f"• `/usage` – View quota & speed\n"
-            f"• `/thought` – View last reasoning trace\n"
-            f"• `/stop` – Detach remote bridge"
+            f"🎙️ *Sesli mesaj* veya metin göndererek doğrudan yönetebilirsiniz.\n\n"
+            f"Komutlar:\n"
+            f"• `/status` – Oturum ve model durumu\n"
+            f"• `/model <id>` – Model değiştirme\n"
+            f"• `/git <status|diff|log>` – Git durumunu sorgulama\n"
+            f"• `/usage` – Kota ve hız metrikleri\n"
+            f"• `/thought` – Son düşünce adımları\n"
+            f"• `/stop` – Köprüyü kapatıp yerel terminale dön"
         )
         if primary_chat:
             self.client.send_message(primary_chat, start_msg)
@@ -195,6 +208,12 @@ class TelegramRemoteBridge:
                     if chat_id not in self.allowed_chat_ids:
                         console.print(f"[bold red]⛔ Dropped unauthorized Telegram message from chat_id {chat_id}[/bold red]")
                         self.client.send_message(chat_id, "⛔ *Unauthorized*: This AGX instance is strictly private.")
+                        continue
+
+                    # Handle voice message via Groq Whisper
+                    voice_obj = msg.get("voice") or msg.get("audio")
+                    if voice_obj:
+                        self._handle_voice(chat_id, voice_obj)
                         continue
 
                     text = msg.get("text", "").strip()
@@ -314,27 +333,160 @@ class TelegramRemoteBridge:
         else:
             self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /stop")
 
+    def transcribe_voice(self, audio_bytes: bytes, filename: str = "voice.ogg") -> str:
+        """Transcribes voice audio using Groq Whisper LPU API with zero LLM text token cost."""
+        from config import PROVIDERS
+        from openai import OpenAI
+        import io
+
+        api_key = PROVIDERS.get("groq", {}).get("api_key")
+        if not api_key:
+            raise RuntimeError("GROQ_API_KEY is missing. Configure it to enable Groq Whisper voice transcription.")
+
+        client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=api_key)
+        bio = io.BytesIO(audio_bytes)
+        bio.name = filename
+
+        transcription = client.audio.transcriptions.create(
+            model="whisper-large-v3",
+            file=(filename, bio)
+        )
+        return getattr(transcription, "text", "").strip()
+
+    def _handle_voice(self, chat_id: int, voice_obj: Dict[str, Any]):
+        """Downloads Telegram voice note and transcribes with Groq Whisper."""
+        file_id = voice_obj.get("file_id")
+        duration = voice_obj.get("duration", 0)
+        console.print(f"[bold cyan]🎙️ Received Telegram Voice Note[/bold cyan] [dim]({duration}s)[/dim]")
+        self.client.send_chat_action(chat_id, "typing")
+        self.client.send_message(chat_id, f"🎙️ *Ses kaydı alındı* ({duration}s), çevriliyor...")
+
+        try:
+            file_info = self.client.get_file(file_id)
+            file_path = file_info.get("file_path")
+            if not file_path:
+                raise RuntimeError("Telegram getFile returned empty file_path.")
+
+            audio_bytes = self.client.download_file_bytes(file_path)
+            ext = os.path.splitext(file_path)[1] or ".ogg"
+            transcribed = self.transcribe_voice(audio_bytes, filename=f"voice{ext}")
+
+            if not transcribed:
+                self.client.send_message(chat_id, "⚠️ Ses kaydından anlaşılır bir metin çıkarılamadı.")
+                return
+
+            console.print(f"[bold green]✔ Groq Whisper:[/bold green] \"{transcribed}\"")
+            self.client.send_message(chat_id, f"🗣️ *Transkript*: \"_{transcribed}_\"")
+
+            # Route transcribed speech as normal prompt
+            self._handle_prompt(chat_id, transcribed)
+        except Exception as e:
+            console.print(f"[bold red]Voice transcription error:[/bold red] {e}")
+            self.client.send_message(chat_id, f"❌ *Ses Çeviri Hatası*: `{e}`")
+
+    def get_git_change_summary(self) -> Optional[str]:
+        """Returns brief post-turn git diff statistics if repository was modified."""
+        workspace = getattr(self.agent, "workspace", os.getcwd())
+        try:
+            check = subprocess.run(
+                ["git", "-C", workspace, "rev-parse", "--is-inside-work-tree"],
+                capture_output=True,
+                text=True,
+                timeout=3
+            )
+            if check.returncode != 0:
+                return None
+
+            res_stat = subprocess.run(
+                ["git", "-C", workspace, "diff", "--stat"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                encoding="utf-8",
+                errors="replace"
+            )
+            raw_stat = res_stat.stdout.strip()
+            if not raw_stat:
+                return None
+
+            lines = [l.strip() for l in raw_stat.splitlines() if l.strip()]
+            if not lines:
+                return None
+
+            summary_line = lines[-1]
+            file_lines = lines[:-1]
+            short_files = []
+            for fl in file_lines[:4]:
+                f_name = fl.split("|")[0].strip()
+                short_files.append(f"`{os.path.basename(f_name)}`")
+
+            files_str = ", ".join(short_files)
+            if len(file_lines) > 4:
+                files_str += f" ve +{len(file_lines) - 4} dosya"
+
+            return f"📂 *Değişiklikler*: {files_str} ({summary_line})"
+        except Exception:
+            return None
+
     def _handle_prompt(self, chat_id: int, prompt: str):
         console.print(f"[bold cyan]📱 Telegram Prompt:[/bold cyan] {prompt}")
         self.client.send_chat_action(chat_id, "typing")
 
         def on_tool(name: str, args: dict):
-            detail = str(args.get("path") or args.get("command") or "")[:40]
+            icon_map = {
+                "read_file": "📖",
+                "write_file": "📝",
+                "edit_file": "🔨",
+                "run_command": "⚡",
+                "list_dir": "📂"
+            }
+            icon = icon_map.get(name, "⚙️")
+            raw_target = str(args.get("path") or args.get("command") or "")
+            if name == "run_command":
+                target = raw_target[:55] + ("..." if len(raw_target) > 55 else "")
+            elif raw_target:
+                target = os.path.basename(raw_target) or raw_target[:45]
+            else:
+                target = name
+
+            console.print(f"[cyan]● Tool Call:[/cyan] {name} ({target})")
             self.client.send_chat_action(chat_id, "typing")
+            self.client.send_message(chat_id, f"{icon} *{name}*: `{target}`")
+
+        def on_tool_finish(name: str, result: str):
+            res_str = str(result).strip()
+            if name == "run_command":
+                first_line = res_str.splitlines()[0] if res_str else "Done"
+                is_err = "error" in first_line.lower() or "failed" in first_line.lower()
+                status_icon = "⚠️" if is_err else "✔"
+                self.client.send_message(chat_id, f"{status_icon} *Çıktı*: `{first_line[:80]}`")
+            elif name in ["write_file", "edit_file"]:
+                self.client.send_message(chat_id, f"✔ *Kaydedildi*")
 
         def on_attached(files: List[str]):
-            f_list = ", ".join(files)
-            self.client.send_message(chat_id, f"📎 *Loaded files*: `{f_list}`")
+            f_list = ", ".join([os.path.basename(f) for f in files])
+            self.client.send_message(chat_id, f"📎 *Bağlam yüklendi*: `{f_list}`")
 
         try:
             answer, model_used, dur, tokens = self.agent.run_turn(
                 user_input=prompt,
                 on_tool_start=on_tool,
+                on_tool_finish=on_tool_finish,
                 on_attached_files=on_attached
             )
             console.print(f"[bold green]✔ Sent response to Telegram[/bold green] [dim]({dur:.1f}s • {tokens} tok • {model_used})[/dim]\n")
             if not answer.strip():
                 answer = "*(Done with tool actions)*"
+
+            # Append git diff change summary if repository was modified
+            git_summary = self.get_git_change_summary()
+            if git_summary:
+                answer += f"\n\n{git_summary}"
+
+            # Append performance & model footer
+            perf_footer = f"\n\n_⚡ {dur:.1f}s • {tokens} tok • {model_used}_"
+            answer += perf_footer
+
             self.client.send_message(chat_id, answer)
         except Exception as e:
             console.print(f"[bold red]Error in remote turn:[/bold red] {e}\n")

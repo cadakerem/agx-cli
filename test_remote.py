@@ -90,5 +90,63 @@ class TestRemoteBridge(unittest.TestCase):
         self.assertTrue(len(unauth_calls) > 0)
         self.assertIn("Unauthorized", unauth_calls[0][0][1])
 
+    def test_voice_message_handling(self):
+        agent_mock = MagicMock()
+        agent_mock.run_turn.return_value = ("Test answer", "Groq LPU", 1.2, 50)
+        bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
+        bridge.client.send_message = MagicMock()
+        bridge.client.get_file = MagicMock(return_value={"file_path": "voice/test.oga"})
+        bridge.client.download_file_bytes = MagicMock(return_value=b"fake_audio_bytes")
+        bridge.transcribe_voice = MagicMock(return_value="testleri calistir")
+
+        # Simulate voice message from authorized user
+        voice_msg = {
+            "file_id": "voice_123",
+            "duration": 4,
+            "mime_type": "audio/ogg"
+        }
+        bridge._handle_voice(5716841896, voice_msg)
+
+        # Ensure transcript was announced
+        transcript_call = [c for c in bridge.client.send_message.call_args_list if "Transkript" in c[0][1]]
+        self.assertTrue(len(transcript_call) > 0)
+        self.assertIn("testleri calistir", transcript_call[0][0][1])
+
+        # Ensure agent.run_turn was called with the transcribed text
+        agent_mock.run_turn.assert_called_once()
+        self.assertEqual(agent_mock.run_turn.call_args[1]["user_input"], "testleri calistir")
+
+    def test_live_tool_callbacks_and_git_summary(self):
+        agent_mock = MagicMock()
+        bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
+        bridge.client.send_message = MagicMock()
+        bridge.get_git_change_summary = MagicMock(return_value="📂 *Değişiklikler*: `router.py` (1 file changed, 1 insertion(+))")
+
+        # Simulate agent invoking callbacks during run_turn
+        def fake_run_turn(**kwargs):
+            on_tool_start = kwargs.get("on_tool_start")
+            on_tool_finish = kwargs.get("on_tool_finish")
+            if on_tool_start:
+                on_tool_start("edit_file", {"path": "agx/router.py"})
+            if on_tool_finish:
+                on_tool_finish("edit_file", "success")
+            return "Tamamlandı.", "Groq LPU (120B)", 0.8, 42
+
+        agent_mock.run_turn = fake_run_turn
+        bridge._handle_prompt(5716841896, "router'ı güncelle")
+
+        # Verify tool notifications were sent
+        tool_start_call = [c for c in bridge.client.send_message.call_args_list if "🔨 *edit_file*" in c[0][1]]
+        self.assertTrue(len(tool_start_call) > 0)
+
+        tool_finish_call = [c for c in bridge.client.send_message.call_args_list if "✔ *Kaydedildi*" in c[0][1]]
+        self.assertTrue(len(tool_finish_call) > 0)
+
+        # Verify final response contains git summary & performance footer
+        final_call = bridge.client.send_message.call_args_list[-1][0][1]
+        self.assertIn("Tamamlandı.", final_call)
+        self.assertIn("📂 *Değişiklikler*", final_call)
+        self.assertIn("Groq LPU (120B)", final_call)
+
 if __name__ == "__main__":
     unittest.main()

@@ -208,5 +208,75 @@ class TestTelegramApprovalFlow(unittest.TestCase):
         self.assertTrue(result_holder.get("approved"))
         self.assertEqual(len(bridge._pending_approvals), 0)
 
+class TestDiffPreviewAndRequirements(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_path = Path(self.temp_dir.name)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_requirements_file_exists(self):
+        req_file = Path(__file__).parent / "requirements.txt"
+        self.assertTrue(req_file.exists(), "requirements.txt should exist")
+        text = req_file.read_text(encoding="utf-8")
+        self.assertIn("rich", text)
+        self.assertIn("prompt_toolkit", text)
+        self.assertIn("openai", text)
+
+    def test_diff_preview_edit_file(self):
+        from safety import generate_diff_preview
+        sample = self.temp_path / "code.py"
+        sample.write_text("def hello():\n    print('old')\n", encoding="utf-8")
+
+        diff = generate_diff_preview("edit_file", {
+            "path": str(sample),
+            "target": "print('old')",
+            "replacement": "print('new')"
+        })
+        self.assertIsNotNone(diff)
+        self.assertIn("-    print('old')", diff)
+        self.assertIn("+    print('new')", diff)
+
+    def test_diff_preview_write_file_existing(self):
+        from safety import generate_diff_preview
+        sample = self.temp_path / "config.json"
+        sample.write_text('{\n  "version": 1\n}\n', encoding="utf-8")
+
+        diff = generate_diff_preview("write_file", {
+            "path": str(sample),
+            "content": '{\n  "version": 2\n}\n'
+        })
+        self.assertIsNotNone(diff)
+        self.assertIn('-  "version": 1', diff)
+        self.assertIn('+  "version": 2', diff)
+
+    def test_diff_preview_write_file_new(self):
+        from safety import generate_diff_preview
+        target = self.temp_path / "brand_new.py"
+        diff = generate_diff_preview("write_file", {
+            "path": str(target),
+            "content": "print('first line')\n"
+        })
+        self.assertIsNotNone(diff)
+        self.assertIn("--- /dev/null", diff)
+        self.assertIn("+print('first line')", diff)
+
+    def test_ask_confirmation_terminal_renders_diff(self):
+        from safety import ask_confirmation_terminal
+        sample = self.temp_path / "mod.py"
+        sample.write_text("line_1 = 1\n", encoding="utf-8")
+
+        with patch("builtins.input", return_value="y"):
+            approved = ask_confirmation_terminal(
+                name="edit_file",
+                args={"path": str(sample), "target": "1", "replacement": "2"},
+                reason="Testing diff confirmation",
+                risk_level="HIGH"
+            )
+            self.assertTrue(approved)
+
+
 if __name__ == "__main__":
     unittest.main()

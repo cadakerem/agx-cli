@@ -15,6 +15,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.box import ROUNDED
+from rich.syntax import Syntax
+import difflib
 
 console = Console(legacy_windows=False)
 
@@ -166,16 +168,83 @@ def is_critical_action(
 
     return False, "LOW", ""
 
-def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk_level: str = "HIGH") -> bool:
+def generate_diff_preview(name: str, args: Dict[str, Any], workspace: str = ".") -> Optional[str]:
+    """Generates a colorable unified diff preview string for file modifications before approval."""
+    if name == "edit_file":
+        raw_path = args.get("path", "").strip()
+        target = args.get("target", "")
+        replacement = args.get("replacement", "")
+        if not raw_path or not target:
+            return None
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = Path(workspace) / p
+        if not p.is_file():
+            return None
+        try:
+            old_text = p.read_text(encoding="utf-8", errors="replace")
+            if target not in old_text:
+                return None
+            new_text = old_text.replace(target, replacement, 1)
+            diff_lines = list(difflib.unified_diff(
+                old_text.splitlines(keepends=True),
+                new_text.splitlines(keepends=True),
+                fromfile=f"a/{p.name}",
+                tofile=f"b/{p.name}",
+                n=3
+            ))
+            if not diff_lines:
+                return None
+            return "".join(diff_lines)
+        except Exception:
+            return None
+
+    elif name == "write_file":
+        raw_path = args.get("path", "").strip()
+        new_content = args.get("content", "")
+        if not raw_path:
+            return None
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = Path(workspace) / p
+
+        if not p.is_file():
+            # New file preview
+            lines = new_content.splitlines(keepends=True)
+            diff_lines = [f"--- /dev/null\n", f"+++ b/{p.name}\n@@ -0,0 +1,{min(len(lines), 35)} @@\n"]
+            for l in lines[:35]:
+                diff_lines.append(f"+{l}")
+            if len(lines) > 35:
+                diff_lines.append(f"+[... Truncated {len(lines) - 35} additional lines ...]\n")
+            return "".join(diff_lines)
+        try:
+            old_text = p.read_text(encoding="utf-8", errors="replace")
+            diff_lines = list(difflib.unified_diff(
+                old_text.splitlines(keepends=True),
+                new_content.splitlines(keepends=True),
+                fromfile=f"a/{p.name}",
+                tofile=f"b/{p.name}",
+                n=3
+            ))
+            if not diff_lines:
+                return None
+            return "".join(diff_lines)
+        except Exception:
+            return None
+
+    return None
+
+def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk_level: str = "HIGH", workspace: str = ".") -> bool:
     """
-    Renders an interactive confirmation prompt on the local terminal console.
+    Renders an interactive confirmation prompt on the local terminal console,
+    including a visual unified diff preview for file changes.
     Returns True if confirmed by the user, False otherwise.
     """
     color = "bold red" if risk_level == "CRITICAL" else "bold yellow"
     target_str = str(args.get("command") or args.get("path") or name)
 
     content = (
-        f"[{color}]⚠️  SECURITY WARNING: CRITICAL ACTION DETECTED[/{color}]\n\n"
+        f"[{color}]⚠️  SECURITY WARNING: CONFIRMATION REQUIRED[/{color}]\n\n"
         f"[bold white]Tool:[/] [cyan]{name}[/cyan]\n"
         f"[bold white]Risk Level:[/] [{color}]{risk_level}[/{color}]\n"
         f"[bold white]Reason:[/] {reason}\n"
@@ -190,6 +259,18 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
     )
     console.print()
     console.print(panel)
+
+    diff_str = generate_diff_preview(name, args, workspace=workspace)
+    if diff_str:
+        syntax = Syntax(diff_str, "diff", theme="monokai", word_wrap=True)
+        diff_panel = Panel(
+            syntax,
+            title=f"[bold green]Proposed Diff Preview ({target_str})[/bold green]",
+            subtitle="[dim]Green (+): Added  |  Red (-): Deleted[/dim]",
+            border_style="green",
+            box=ROUNDED
+        )
+        console.print(diff_panel)
 
     try:
         prompt_text = f"\n[bold yellow]Do you approve executing this action? [y/N]:[/bold yellow] "

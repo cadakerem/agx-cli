@@ -687,9 +687,20 @@ class TelegramRemoteBridge:
             f"• *Tool*: `{name}`\n"
             f"• *Risk Level*: {risk_badge}\n"
             f"• *Reason*: _{reason}_\n"
-            f"• *Target*: `{target_str}`\n\n"
-            f"⚠️ _Do you approve executing this action? (60s timeout)_"
+            f"• *Target*: `{target_str}`"
         )
+
+        from safety import generate_diff_preview
+        ws = getattr(self.agent, "workspace", ".") if self.agent else "."
+        diff_snippet = generate_diff_preview(name, args, workspace=ws)
+        if diff_snippet:
+            lines = diff_snippet.splitlines()
+            trunc = "\n".join(lines[:20])
+            if len(lines) > 20:
+                trunc += f"\n... ({len(lines) - 20} more lines)"
+            prompt_text += f"\n\n*Proposed Diff Preview*:\n```diff\n{trunc}\n```"
+
+        prompt_text += "\n\n⚠️ _Do you approve executing this action? (60s timeout)_"
 
         keyboard = {
             "inline_keyboard": [

@@ -757,7 +757,7 @@ Active Workspace: {self.workspace}
                     # Human-in-the-Loop Safety Check for Destructive / Critical Actions
                     is_critical, risk_level, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
                     if is_critical:
-                        c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl))
+                        c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl, workspace=self.workspace))
                         approved = c_handler(name, args, reason, risk_level)
                         if not approved:
                             cancel_msg = f"⚠️ SAFETY CANCELLED: This critical action was rejected or cancelled by the user ('{reason}'). The action was strictly NOT executed."

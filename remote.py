@@ -458,6 +458,27 @@ class TelegramRemoteBridge:
                 tokens = len(thought) // 4
                 self.client.send_message(chat_id, f"🧠 *Reasoning Trace* (~{tokens} tokens):\n\n```\n{thought}\n```")
 
+        elif raw_cmd in ["/tasks", "/task", "/ps"]:
+            from tasks import TASK_MANAGER
+            tasks = TASK_MANAGER.list_tasks()
+            if not tasks:
+                self.client.send_message(chat_id, "ℹ️ No background tasks active in this session.")
+            else:
+                lines = ["⚙️ *AGX Background & Daemon Tasks*:"]
+                for t in tasks:
+                    status = t.poll_status()
+                    lines.append(f"• `{t.task_id}` [{status}] PID: {t.pid} ({t.get_duration_str()})\n  `{t.command}`")
+                self.client.send_message(chat_id, "\n".join(lines))
+
+        elif raw_cmd == "/kill":
+            if not arg:
+                self.client.send_message(chat_id, "⚠️ Usage: `/kill <task_id>` (e.g. `/kill task_001`)")
+            else:
+                from tasks import TASK_MANAGER
+                ok, msg = TASK_MANAGER.kill_task(arg)
+                prefix = "✔" if ok else "❌"
+                self.client.send_message(chat_id, f"{prefix} {msg}")
+
         elif raw_cmd == "/usage":
             nvc = TRACKER.data.get("nvidia_credits", {})
             grl = TRACKER.data.get("groq_rate_limits", {})

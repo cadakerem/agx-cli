@@ -62,7 +62,22 @@ def get_shell_command(command: str) -> list:
         shell = os.environ.get("SHELL", "/bin/bash")
         return [shell, "-c", command]
 
-def tool_run_command(command: str, timeout: int = 60) -> str:
+def tool_run_command(command: str, timeout: int = 60, background: bool = False, cwd: Optional[str] = None) -> str:
+    if background:
+        from tasks import TASK_MANAGER
+        try:
+            task = TASK_MANAGER.start_task(command, cwd=cwd)
+            return (
+                f"[BACKGROUND TASK STARTED]\n"
+                f"Task ID: {task.task_id}\n"
+                f"PID: {task.pid}\n"
+                f"Command: {command}\n"
+                f"Log File: {task.log_file}\n\n"
+                f"The task is executing in the background. Use manage_task(action='status'|'logs', task_id='{task.task_id}') to inspect output or 'kill' to stop."
+            )
+        except Exception as e:
+            return f"Error launching background task: {e}"
+
     try:
         proc = subprocess.run(
             get_shell_command(command),
@@ -70,7 +85,8 @@ def tool_run_command(command: str, timeout: int = 60) -> str:
             text=True,
             timeout=timeout,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            cwd=cwd
         )
         out = proc.stdout.strip()
         err = proc.stderr.strip()
@@ -88,6 +104,93 @@ def tool_run_command(command: str, timeout: int = 60) -> str:
         return f"Error: Command timed out after {timeout} seconds."
     except Exception as e:
         return f"Error executing command: {e}"
+
+def tool_manage_task(action: str, task_id: Optional[str] = None, tail: int = 30) -> str:
+    """Manages background processes: 'list', 'status', 'logs', or 'kill'."""
+    from tasks import TASK_MANAGER
+    act = (action or "").strip().lower()
+
+    if act == "list":
+        tasks = TASK_MANAGER.list_tasks()
+        if not tasks:
+            return "No background tasks have been spawned in this session."
+        lines = ["Active & Recent Background Tasks:"]
+        for t in tasks:
+            status = t.poll_status()
+            exit_info = f", Exit Code: {t.exit_code}" if t.exit_code is not None else ""
+            lines.append(
+                f"- [{t.task_id}] Status: {status} (PID: {t.pid}, Duration: {t.get_duration_str()}{exit_info})\n"
+                f"  Command: {t.command}\n"
+                f"  Log: {t.log_file}"
+            )
+        return "\n".join(lines)
+
+    if not task_id:
+        return f"Error: Action '{action}' requires 'task_id'. Call manage_task(action='list') to see active task IDs."
+
+    if act == "status":
+        task = TASK_MANAGER.get_task(task_id)
+        if not task:
+            return f"Error: Task '{task_id}' not found."
+        status = task.poll_status()
+        exit_info = f"\nExit Code: {task.exit_code}" if task.exit_code is not None else ""
+        recent_logs = TASK_MANAGER.get_task_logs(task.task_id, tail=15)
+        return (
+            f"Task Status for [{task.task_id}]:\n"
+            f"Status: {status}\n"
+            f"PID: {task.pid}\n"
+            f"Duration: {task.get_duration_str()}{exit_info}\n"
+            f"Command: {task.command}\n"
+            f"Log File: {task.log_file}\n\n"
+            f"--- Recent Log Output (Last 15 lines) ---\n"
+            f"{recent_logs}"
+        )
+
+    if act == "logs":
+        return TASK_MANAGER.get_task_logs(task_id, tail=tail)
+
+    if act == "kill":
+        ok, msg = TASK_MANAGER.kill_task(task_id)
+        return msg
+
+    return f"Error: Unknown action '{action}'. Valid actions are 'list', 'status', 'logs', 'kill'."
+
+def tool_git_diff(path: Optional[str] = None, staged: bool = False, workspace: Optional[str] = None) -> str:
+    """Inspects uncommitted git modifications against git HEAD."""
+    ws = Path(workspace).resolve() if workspace else Path.cwd()
+    cmd = ["git", "diff", "--no-color"]
+    if staged:
+        cmd.append("--staged")
+    if path:
+        cmd.extend(["--", path])
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(ws),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            encoding="utf-8",
+            errors="replace"
+        )
+        if proc.returncode != 0:
+            return f"Git diff error (exit code {proc.returncode}):\n{proc.stderr.strip()}"
+
+        diff = proc.stdout.strip()
+        if not diff:
+            scope = f" for '{path}'" if path else ""
+            staged_label = "staged " if staged else "uncommitted "
+            return f"(No {staged_label}git changes found{scope})"
+
+        lines = diff.splitlines()
+        if len(lines) > 400:
+            truncated = "\n".join(lines[:400])
+            return f"{truncated}\n\n[... Truncated after 400 lines ({len(lines)} total lines). Use path argument to scope specific files ...]"
+
+        return diff
+    except Exception as e:
+        return f"Error executing git diff: {e}"
 
 def tool_list_dir(path: str = ".") -> str:
     p = Path(path).resolve()
@@ -420,13 +523,54 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "run_command",
-            "description": "Execute a PowerShell command in the current workspace.",
+            "description": "Execute a shell command in the current workspace. Supports synchronous execution or background daemon tasks.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "The exact PowerShell command line string."}
+                    "command": {"type": "string", "description": "The command line string to execute."},
+                    "background": {"type": "boolean", "description": "Set to true for long-running daemon processes, dev servers, or slow tests. Returns immediately with a task ID."}
                 },
                 "required": ["command"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_task",
+            "description": "Manage background processes started with run_command(background=True): list active tasks, check status, inspect recent logs, or kill a task.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "status", "logs", "kill"],
+                        "description": "Action to perform: 'list', 'status', 'logs', or 'kill'."
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Task ID to inspect or kill (e.g. 'task_001'). Required for status, logs, kill."
+                    },
+                    "tail": {
+                        "type": "integer",
+                        "description": "Number of trailing log lines to return (default: 30)."
+                    }
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_diff",
+            "description": "Inspect uncommitted code changes and diffs in the workspace or for a specific file against git HEAD.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Optional file path to inspect specific changes."},
+                    "staged": {"type": "boolean", "description": "Inspect staged changes (--staged) instead of working tree."}
+                }
             }
         }
     },
@@ -540,7 +684,26 @@ def execute_tool(
                 replacement=arguments.get("replacement", "")
             )
         elif name == "run_command":
-            return tool_run_command(command=arguments.get("command", ""))
+            cmd_args = {"command": arguments.get("command", "")}
+            if "timeout" in arguments:
+                cmd_args["timeout"] = arguments["timeout"]
+            if "background" in arguments:
+                cmd_args["background"] = arguments["background"]
+            if "cwd" in arguments:
+                cmd_args["cwd"] = arguments["cwd"]
+            return tool_run_command(**cmd_args)
+        elif name == "manage_task":
+            return tool_manage_task(
+                action=arguments.get("action", "list"),
+                task_id=arguments.get("task_id"),
+                tail=arguments.get("tail", 30)
+            )
+        elif name == "git_diff":
+            return tool_git_diff(
+                path=arguments.get("path"),
+                staged=arguments.get("staged", False),
+                workspace=workspace
+            )
         elif name == "list_dir":
             return tool_list_dir(path=arguments.get("path", "."))
         elif name == "search_web":

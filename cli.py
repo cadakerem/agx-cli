@@ -25,6 +25,7 @@ from ui import (
     print_thought,
     print_export,
     print_keys_status,
+    print_tasks_status,
     run_git_command,
     create_prompt_session,
     UIStreamHandler,
@@ -280,6 +281,19 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 console.print(f"[dim]Persisted to: {path}[/dim]\n")
                 agent.router.client_groq = None
                 agent.router.client_nvidia = None
+    elif cmd in ["/tasks", "/task", "/ps"]:
+        print_tasks_status()
+    elif cmd == "/kill":
+        if not arg:
+            console.print("[yellow]Usage: /kill <task_id>[/yellow] (e.g. /kill task_001 or /kill 1)\n")
+            print_tasks_status()
+        else:
+            from tasks import TASK_MANAGER
+            ok, msg = TASK_MANAGER.kill_task(arg)
+            if ok:
+                console.print(f"[bold green]✔ {msg}[/bold green]\n")
+            else:
+                console.print(f"[bold red]❌ {msg}[/bold red]\n")
     elif cmd == "/test-loop":
         run_test_loop(agent, arg)
     elif cmd.startswith("/approval"):

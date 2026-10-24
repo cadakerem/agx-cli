@@ -51,6 +51,8 @@ SLASH_COMMAND_DEFS = {
     "/compact": "Compress and summarize prior dialogue to reclaim 80%+ context tokens (/compact, /comp)",
     "/keys": "Inspect configured API keys and credential resolution sources",
     "/key": "Save or update API key to ~/.agx/keys.json (/key <provider> <key>)",
+    "/tasks": "List and inspect running daemon and background processes (/tasks, /task)",
+    "/kill": "Terminate a running background process by task ID (/kill <task_id>)",
     "/approval": "Configure approval mode (/approval auto|smart|strict, /yolo, /safe)",
     "/git": "Execute Git commands directly in workspace (/git status, diff, commit, log)",
     "/remote-control": "Start on-demand Telegram Remote Control bridge (/remote)",
@@ -90,6 +92,8 @@ SLASH_ALIASES = {
     "/comp": "/compact",
     "/apikey": "/key",
     "/apikeys": "/keys",
+    "/task": "/tasks",
+    "/ps": "/tasks",
     "/approvals": "/approval",
     "/permission": "/approval",
     "/perm": "/approval",
@@ -547,6 +551,45 @@ def print_keys_status(workspace: Optional[str] = None):
     console.print(table)
     console.print("[dim]Resolution Priority: Environment -> Workspace .env -> AGX Repo .env -> ~/.agx/keys.json -> ~/.agx/.env -> llm-proxy-cli[/dim]")
     console.print("[dim]Tip: Use '/key <provider> <key>' to save credentials directly to ~/.agx/keys.json[/dim]\n")
+
+def print_tasks_status():
+    from tasks import TASK_MANAGER
+    tasks = TASK_MANAGER.list_tasks()
+    if not tasks:
+        console.print("[dim]No background tasks have been spawned in this session.[/dim]")
+        console.print("[dim]Tip: Use run_command with background=True or 'run_command ...' to launch background tasks.[/dim]\n")
+        return
+
+    table = Table(title="[bold cyan]AGX Background & Daemon Tasks[/bold cyan]", box=ROUNDED, border_style="cyan")
+    table.add_column("Task ID", style="bold yellow", width=10, justify="center")
+    table.add_column("PID", style="dim", width=8, justify="center")
+    table.add_column("Status", width=14, justify="center")
+    table.add_column("Duration", style="white", width=10, justify="center")
+    table.add_column("Command", style="cyan")
+    table.add_column("Log File", style="dim")
+
+    for t in tasks:
+        status = t.poll_status()
+        if status == "RUNNING":
+            status_styled = "[bold green]RUNNING[/bold green]"
+        elif status == "COMPLETED":
+            status_styled = "[green]COMPLETED[/green]"
+        elif status == "KILLED":
+            status_styled = "[yellow]KILLED[/yellow]"
+        else:
+            status_styled = f"[bold red]FAILED ({t.exit_code})[/bold red]"
+
+        table.add_row(
+            t.task_id,
+            str(t.pid),
+            status_styled,
+            t.get_duration_str(),
+            t.command,
+            str(t.log_file)
+        )
+
+    console.print(table)
+    console.print("[dim]Tip: Use '/kill <task_id>' to terminate a task, or manage_task in agent turns.[/dim]\n")
 
 def print_models(current_model: str):
     table = Table(title="[bold green]Verified Elite Models (Strictly High-Performance Only)[/bold green]", box=ROUNDED, border_style="green")

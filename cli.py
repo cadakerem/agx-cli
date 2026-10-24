@@ -261,55 +261,55 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         sub_arg = (arg or "").lower().strip()
         if cmd == "/approval auto" or sub_arg in ["auto", "yolo", "all", "accept-all"]:
             agent.approval_mode = "auto"
-            console.print("[bold green]✔ Tam Otonom Mod (YOLO / Auto-Approve) aktif edildi.[/bold green] Hiçbir eylem için onay sorulmayacak, tüm işlemler doğrudan yürütülecektir.\n")
+            console.print("[bold green]✔ Autonomous Mode (YOLO / Auto-Approve) activated.[/bold green] No confirmation will be required, all actions execute directly.\n")
         elif cmd == "/approval smart" or sub_arg in ["smart", "safe", "default"]:
             agent.approval_mode = "smart"
-            console.print("[bold yellow]✔ Akıllı Güvenlik Modu aktif edildi.[/bold yellow] Yalnızca yıkıcı komutlarda ve kritik dosya üzerine yazmalarda onay istenecek.\n")
+            console.print("[bold yellow]✔ Smart Security Mode (Safe) activated.[/bold yellow] Confirmation will only be required for destructive commands and critical file overwrites.\n")
         elif cmd == "/approval strict" or sub_arg in ["strict", "ask", "ask-all"]:
             agent.approval_mode = "strict"
-            console.print("[bold red]✔ Sıkı Denetim Modu aktif edildi.[/bold red] Tüm dosya düzenlemeleri ve komut yürütmelerinde onay talep edilecek.\n")
+            console.print("[bold red]✔ Strict Review Mode activated.[/bold red] Confirmation required for all file modifications and commands.\n")
         else:
             approval_options = [
                 {
                     "id": "smart",
                     "num": "1",
-                    "label": "Safe (Akıllı Güvenlik - Varsayılan)",
-                    "desc": "Yıkıcı komutlarda (rm -rf, git reset) ve kritik dosyalarda sorar.",
+                    "label": "Safe (Smart Security - Default)",
+                    "desc": "Prompts only on destructive commands (rm -rf, git reset) & critical file overwrites.",
                     "style": "cyan"
                 },
                 {
                     "id": "auto",
                     "num": "2",
-                    "label": "Auto-Approve (YOLO / Tam Otonom)",
-                    "desc": "Onay sormaz, tüm işlemleri doğrudan yürütür.",
+                    "label": "Auto-Approve (YOLO / Autonomous)",
+                    "desc": "Never prompts for confirmation, executes all actions directly.",
                     "style": "green"
                 },
                 {
                     "id": "strict",
                     "num": "3",
-                    "label": "Strict (Sıkı Denetim)",
-                    "desc": "Tüm dosya düzenleme ve komut yürütmelerinde önceden onay talep eder.",
+                    "label": "Strict (Full Review)",
+                    "desc": "Requires explicit confirmation before every file edit and command execution.",
                     "style": "red"
                 }
             ]
             current_mode = getattr(agent, "approval_mode", "smart")
             chosen = interactive_select(
-                title="Onay ve İzin Modunu Seçin (Approval Mode)",
+                title="Select Approval & Permission Mode",
                 options=approval_options,
                 current_id="auto" if current_mode in ["auto", "yolo"] else current_mode
             )
             if not chosen:
-                console.print(f"[dim]Mevcut onay modu korundu:[/dim] [bold cyan]{current_mode}[/bold cyan]\n")
+                console.print(f"[dim]Keeping active approval mode:[/dim] [bold cyan]{current_mode}[/bold cyan]\n")
                 return False
 
             mode_id = chosen["id"]
             agent.approval_mode = mode_id
             if mode_id == "auto":
-                console.print("[bold green]✔ Tam Otonom Mod (YOLO / Auto-Approve) aktif edildi.[/bold green] Hiçbir eylem için onay sorulmayacak, tüm işlemler doğrudan yürütülecektir.\n")
+                console.print("[bold green]✔ Autonomous Mode (YOLO / Auto-Approve) activated.[/bold green] No confirmation will be required, all actions execute directly.\n")
             elif mode_id == "strict":
-                console.print("[bold red]✔ Sıkı Denetim Modu aktif edildi.[/bold red] Tüm dosya düzenlemeleri ve komut yürütmelerinde onay talep edilecek.\n")
+                console.print("[bold red]✔ Strict Review Mode activated.[/bold red] Confirmation required for all file modifications and commands.\n")
             else:
-                console.print("[bold yellow]✔ Akıllı Güvenlik Modu (Safe) aktif edildi.[/bold yellow] Yalnızca yıkıcı komutlarda ve kritik dosya üzerine yazmalarda onay istenecek.\n")
+                console.print("[bold yellow]✔ Smart Security Mode (Safe) activated.[/bold yellow] Confirmation will only be required for destructive commands and critical file overwrites.\n")
     elif cmd == "/git":
         run_git_command(agent.workspace, arg)
     elif cmd == "/remote-control":
@@ -322,12 +322,12 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/model":
         if not arg:
             chosen = interactive_select(
-                title="Aktif AI Modelini Seçin",
+                title="Select Active AI Model",
                 options=AVAILABLE_MODELS,
                 current_id=agent.router.current_model
             )
             if not chosen:
-                console.print(f"[dim]Mevcut model korundu:[/dim] [bold cyan]{agent.router.current_model}[/bold cyan]\n")
+                console.print(f"[dim]Keeping active model:[/dim] [bold cyan]{agent.router.current_model}[/bold cyan]\n")
                 return False
 
             model_arg = resolve_model_argument(chosen["id"])

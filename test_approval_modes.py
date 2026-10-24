@@ -57,7 +57,7 @@ class TestApprovalModes(unittest.TestCase):
         )
         self.assertTrue(req)
         self.assertEqual(risk, "HIGH")
-        self.assertIn("Sıkı denetim", reason)
+        self.assertIn("Strict review", reason)
 
         # Harmless run_command also requires approval
         req_cmd, risk_cmd, _ = should_require_approval(
@@ -77,7 +77,7 @@ class TestApprovalModes(unittest.TestCase):
                 [{"id": "c1", "name": "run_command", "arguments": {"command": "rm -rf build"}}],
                 "mock-model"
             ),
-            ("Temizlik tamamlandı.", "", [], "mock-model")
+            ("Cleanup completed.", "", [], "mock-model")
         ]
 
         agent = Agent(approval_mode="auto", workspace=os.getcwd())

@@ -21,28 +21,28 @@ console = Console(legacy_windows=False)
 # Destructive shell / PowerShell command patterns
 DESTRUCTIVE_COMMAND_PATTERNS = [
     # Recursive or force file/dir deletions
-    (r"\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+", "Yıkıcı dosya/dizin silme (rm -rf)"),
-    (r"\bdel\s+[/a-zA-Z]*[fs][a-zA-Z]*\s+", "Yıkıcı dosya silme (del /f /s)"),
-    (r"\b(Remove-Item|rmdir|rd)\s+.*(-Recurse|-r|/s)\b", "Özyinelemeli dizin silme (Remove-Item / rmdir /s)"),
-    (r"\b(shred|wipe|srm)\s+", "Kalıcı dosya imha komutu"),
+    (r"\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+", "Destructive file/directory deletion (rm -rf)"),
+    (r"\bdel\s+[/a-zA-Z]*[fs][a-zA-Z]*\s+", "Destructive file deletion (del /f /s)"),
+    (r"\b(Remove-Item|rmdir|rd)\s+.*(-Recurse|-r|/s)\b", "Recursive directory deletion (Remove-Item / rmdir /s)"),
+    (r"\b(shred|wipe|srm)\s+", "Permanent file shredding command"),
     
     # Destructive Git operations (data loss risk)
-    (r"\bgit\s+reset\s+--hard\b", "Git tüm yerel değişiklikleri ve commitleri sıfırlar (git reset --hard)"),
-    (r"\bgit\s+clean\s+-[a-zA-Z]*f", "Git izlenmeyen tüm dosyaları geri alınamaz şekilde siler (git clean -f)"),
-    (r"\bgit\s+checkout\s+--\s+\.", "Git çalışma alanındaki tüm yerel değişiklikleri iptal eder"),
-    (r"\bgit\s+restore\s+\.", "Git tüm dosyaları son commite geri döndürür (yerel emek kaybolur)"),
-    (r"\bgit\s+branch\s+-[a-zA-Z]*D\b", "Git dalını zorla siler (git branch -D)"),
-    (r"\bgit\s+push\s+.*--force\b", "Git uzak repoya zorla yazma (force push - geçmiş ezme riski)"),
+    (r"\bgit\s+reset\s+--hard\b", "Hard reset git working tree and commits (git reset --hard)"),
+    (r"\bgit\s+clean\s+-[a-zA-Z]*f", "Permanently delete untracked git files (git clean -f)"),
+    (r"\bgit\s+checkout\s+--\s+\.", "Discard all local working tree changes (git checkout -- .)"),
+    (r"\bgit\s+restore\s+\.", "Restore all files to commit state (git restore .)"),
+    (r"\bgit\s+branch\s+-[a-zA-Z]*D\b", "Force delete git branch (git branch -D)"),
+    (r"\bgit\s+push\s+.*--force\b", "Force push to remote repository (git push --force)"),
     
     # Process / System termination
-    (r"\b(taskkill|Stop-Process)\s+.*(/f|-Force)\b", "Sistem sürecini zorla sonlandırma (taskkill /f)"),
-    (r"\bkill\s+-9\s+", "Süreç zorla sonlandırma (kill -9)"),
-    (r"\b(shutdown|reboot|Restart-Computer|Stop-Computer)\b", "Sistem yeniden başlatma veya kapatma komutu"),
+    (r"\b(taskkill|Stop-Process)\s+.*(/f|-Force)\b", "Force terminate system process (taskkill /f)"),
+    (r"\bkill\s+-9\s+", "Force terminate process (kill -9)"),
+    (r"\b(shutdown|reboot|Restart-Computer|Stop-Computer)\b", "System shutdown or reboot command"),
     
     # Disk / Database destruction
-    (r"\bformat\s+[a-zA-Z]:", "Sürücü biçimlendirme komutu"),
-    (r"\b(DROP\s+DATABASE|DROP\s+TABLE|TRUNCATE\s+TABLE)\b", "Veritabanı tablosu veya şema silme komutu"),
-    (r"\bdd\s+if=.*of=", "Disk/Blok doğrudan yazma komutu (dd)"),
+    (r"\bformat\s+[a-zA-Z]:", "Drive format command"),
+    (r"\b(DROP\s+DATABASE|DROP\s+TABLE|TRUNCATE\s+TABLE)\b", "Drop database or table command"),
+    (r"\bdd\s+if=.*of=", "Raw block write command (dd)"),
 ]
 
 COMPILED_DESTRUCTIVE_COMMANDS = [
@@ -70,9 +70,9 @@ CRITICAL_PATH_GLOBS = [
 ]
 
 APPROVAL_MODES = {
-    "smart": "🟡 Akıllı Güvenlik (Varsayılan: Yalnızca yıkıcı komut ve kritik dosya üzerine yazmalarda sorar)",
-    "auto": "🟢 Otomatik Onay (YOLO Modu: Onay sorulmaz, tam otonom çalışır)",
-    "strict": "🔴 Sıkı Denetim (Tüm dosya düzenleme ve komut yürütmelerinde onay sorar)"
+    "smart": "🟡 Smart Security (Default: Prompts on destructive commands & critical file overwrites)",
+    "auto": "🟢 Auto-Approve (YOLO Mode: Never prompts, fully autonomous execution)",
+    "strict": "🔴 Strict Review (Prompts before all file modifications and commands)"
 }
 
 def should_require_approval(
@@ -96,7 +96,7 @@ def should_require_approval(
     if mode == "strict":
         if name in ["write_file", "edit_file", "run_command"]:
             target = args.get("path") or args.get("command") or name
-            return True, "HIGH", f"Sıkı denetim modu: '{name}' eylemi onay gerektiriyor ({target})"
+            return True, "HIGH", f"Strict review mode: '{name}' requires human approval ({target})"
         return False, "LOW", ""
 
     # Default 'smart' mode: evaluate destructive/critical actions
@@ -131,7 +131,7 @@ def is_critical_action(
                 p_resolved = p.resolve()
                 ws_resolved = Path(workspace).resolve()
                 if not str(p_resolved).startswith(str(ws_resolved)):
-                    return True, "HIGH", f"Çalışma alanı dışına dosya yazma girişimi: {p_resolved}"
+                    return True, "HIGH", f"Attempting to write file outside workspace: {p_resolved}"
             except Exception:
                 pass
 
@@ -140,7 +140,7 @@ def is_critical_action(
             for glob_pat in CRITICAL_PATH_GLOBS:
                 if fnmatch.fnmatch(file_name.lower(), glob_pat.lower()):
                     if p.exists():
-                        return True, "HIGH", f"Kritik konfigürasyon/gizli dosya üzerine yazma: {file_name}"
+                        return True, "HIGH", f"Overwriting critical configuration/secret file: {file_name}"
 
             # Check existing file overwrite
             if p.exists() and p.is_file() and overwrite:
@@ -151,7 +151,7 @@ def is_critical_action(
                     if file_size > 200:
                         old_content = p.read_text(encoding="utf-8", errors="replace")
                         if old_content.strip() != new_content.strip():
-                            return True, "HIGH", f"Mevcut dosyanın üzerine yazılıyor ({file_size} bayt): {file_name}"
+                            return True, "HIGH", f"Overwriting substantial existing file ({file_size} bytes): {file_name}"
                 except Exception:
                     pass
 
@@ -162,7 +162,7 @@ def is_critical_action(
             file_name = p.name
             for glob_pat in CRITICAL_PATH_GLOBS:
                 if fnmatch.fnmatch(file_name.lower(), glob_pat.lower()):
-                    return True, "HIGH", f"Kritik güvenlik/yapılandırma dosyasında değişiklik: {file_name}"
+                    return True, "HIGH", f"Modifying critical configuration/secret file: {file_name}"
 
     return False, "LOW", ""
 
@@ -175,16 +175,16 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
     target_str = str(args.get("command") or args.get("path") or name)
 
     content = (
-        f"[{color}]⚠️  GÜVENLİK UYARISI: KRİTİK EYLEM TESPİT EDİLDİ[/{color}]\n\n"
-        f"[bold white]Araç:[/] [cyan]{name}[/cyan]\n"
-        f"[bold white]Risk Seviyesi:[/] [{color}]{risk_level}[/{color}]\n"
-        f"[bold white]Neden:[/] {reason}\n"
-        f"[bold white]Hedef:[/] [bold]{target_str}[/bold]"
+        f"[{color}]⚠️  SECURITY WARNING: CRITICAL ACTION DETECTED[/{color}]\n\n"
+        f"[bold white]Tool:[/] [cyan]{name}[/cyan]\n"
+        f"[bold white]Risk Level:[/] [{color}]{risk_level}[/{color}]\n"
+        f"[bold white]Reason:[/] {reason}\n"
+        f"[bold white]Target:[/] [bold]{target_str}[/bold]"
     )
 
     panel = Panel(
         content,
-        title="[bold red]🛡️ AGX Human-in-the-Loop Onayı[/bold red]",
+        title="[bold red]🛡️ AGX Human-in-the-Loop Confirmation[/bold red]",
         border_style="red" if risk_level == "CRITICAL" else "yellow",
         box=ROUNDED
     )
@@ -192,37 +192,37 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
     console.print(panel)
 
     try:
-        prompt_text = f"\n[bold yellow]Bu eylemin çalıştırılmasına onay veriyor musunuz? [e/H] (veya y/N):[/bold yellow] "
+        prompt_text = f"\n[bold yellow]Do you approve executing this action? [y/N]:[/bold yellow] "
         console.print(prompt_text, end="")
         choice = input().strip().lower()
-        if choice in ["e", "evet", "y", "yes"]:
-            console.print("[bold green]✔ Eylem kullanıcı tarafından ONAYLANDI.[/bold green]\n")
+        if choice in ["y", "yes", "e", "evet"]:
+            console.print("[bold green]✔ Action APPROVED by user.[/bold green]\n")
             return True
         else:
-            console.print("[bold red]✖ Eylem kullanıcı tarafından REDDİLDİ. İşlem iptal edildi.[/bold red]\n")
+            console.print("[bold red]✖ Action REJECTED by user. Operation cancelled.[/bold red]\n")
             return False
     except (KeyboardInterrupt, EOFError):
-        console.print("\n[bold red]✖ İptal edildi.[/bold red]\n")
+        console.print("\n[bold red]✖ Cancelled.[/bold red]\n")
         return False
 
 def print_approval_modes(current_mode: str = "smart"):
     """Displays an informative table of available approval and permission modes."""
-    table = Table(title="[bold cyan]🛡️ AGX Onay ve İzin Modları (Approval Modes)[/bold cyan]", box=ROUNDED, border_style="cyan")
-    table.add_column("Mod Adı", style="bold yellow", width=14)
-    table.add_column("Durum", width=12, justify="center")
-    table.add_column("Açıklama", style="white")
+    table = Table(title="[bold cyan]🛡️ AGX Approval & Permission Modes[/bold cyan]", box=ROUNDED, border_style="cyan")
+    table.add_column("Mode", style="bold yellow", width=14)
+    table.add_column("Status", width=12, justify="center")
+    table.add_column("Description", style="white")
 
     norm_current = (current_mode or "smart").lower().strip()
     modes = [
-        ("smart", "Akıllı (Varsayılan)", "Yalnızca yıkıcı komutlarda (rm -rf, git reset) ve kritik dosya üzerine yazmalarda onay sorar."),
-        ("auto", "Tam Otonom (YOLO)", "Hiçbir eylemde onay sorulmaz; tüm dosya düzenlemeleri ve terminal komutları anında yürütülür."),
-        ("strict", "Sıkı Denetim", "Tüm dosya oluşturma/düzenleme ve terminal komutları öncesinde açık onay talep eder.")
+        ("smart", "Safe (Default)", "Prompts only on destructive commands (rm -rf, git reset) & critical file overwrites."),
+        ("auto", "Auto-Approve (YOLO)", "Never prompts for confirmation; executes all actions directly."),
+        ("strict", "Strict Review", "Requires explicit confirmation before every file edit and command execution.")
     ]
 
     for m_id, m_label, desc in modes:
         is_active = (norm_current == m_id or (norm_current in ["yolo", "accept-all"] and m_id == "auto"))
-        status = "[bold green]● AKTİF[/bold green]" if is_active else "[dim]Pasif[/dim]"
+        status = "[bold green]● ACTIVE[/bold green]" if is_active else "[dim]Standby[/dim]"
         table.add_row(f"{m_id}", status, desc)
 
     console.print(table)
-    console.print("[dim]Kullanım: /approval [auto|smart|strict] veya kısayollar: /yolo (tam otonom), /safe (akıllı)[/dim]\n")
+    console.print("[dim]Usage: /approval [auto|smart|strict] or shortcuts: /yolo (autonomous), /safe (smart)[/dim]\n")

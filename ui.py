@@ -267,18 +267,18 @@ SlashCompleter = AGXCompleter  # Backwards compatibility alias
 def print_agx_customizations(agent):
     skills = load_skills()
     table = Table(title="[bold cyan]Antigravity-X (AGX) Customization & System Guide[/bold cyan]", box=ROUNDED, border_style="cyan")
-    table.add_column("Bileşen", style="bold yellow", width=18)
-    table.add_column("Konum / Kaynak", style="white", width=42)
-    table.add_column("Açıklama", style="dim")
+    table.add_column("Component", style="bold yellow", width=18)
+    table.add_column("Location / Source", style="white", width=42)
+    table.add_column("Description", style="dim")
 
     mode_str = "auto (Smart Router)" if agent.router.current_model == "auto" else f"manual ({agent.router.current_model})"
-    table.add_row("Aktif Model", mode_str, f"{agent.get_model_display_name()} • {agent.get_quota_display()}")
-    table.add_row("Sistem Kuralları", "Obsidian AI-Brain/Rules.md", "Dinamik symlink ile anlık kurallar")
-    table.add_row("Ajan Becerileri", f"{len(skills)} Yüklü Beceri", "Obsidian + Antigravity dahili becerileri")
-    table.add_row("Merkezi Hafıza", "Obsidian AI-Hafıza/agx-antigravity-asistan.md", "Mimari kararlar ve proje yol haritası")
-    table.add_row("Oturum Kayıtları", "~/.agx/sessions/ (JSONL)", "Tam geçmiş saklama ve resume desteği")
+    table.add_row("Active Model", mode_str, f"{agent.get_model_display_name()} • {agent.get_quota_display()}")
+    table.add_row("System Rules", "Obsidian AI-Brain/Rules.md", "Dynamic symlinks to system rules")
+    table.add_row("Agent Skills", f"{len(skills)} Loaded Skills", "Obsidian & Antigravity native skills")
+    table.add_row("Central Memory", "Obsidian AI-Hafıza/agx-antigravity-asistan.md", "Architectural decisions & project roadmap")
+    table.add_row("Session Logs", "~/.agx/sessions/ (JSONL)", "Full conversation history & session resume")
     console.print(table)
-    console.print("[dim]Özelleştirme İpuçları:[/dim] [cyan]/model[/cyan] ile model değiştirin • [cyan]/skills[/cyan] ile becerileri görün • [cyan]/rules[/cyan] ile kuralları inceleyin\n")
+    console.print("[dim]Customization Tips:[/dim] [cyan]/model[/cyan] to switch model • [cyan]/skills[/cyan] to inspect skills • [cyan]/rules[/cyan] to review system rules\n")
 
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
@@ -504,7 +504,7 @@ def run_git_command(workspace: str, arg_str: str):
             console.print(f"[bold red]Git execution error:[/bold red] {e}\n")
 
 def print_models(current_model: str):
-    table = Table(title="[bold green]Verified Elite Models (Strictly No 'Tırt' Models)[/bold green]", box=ROUNDED, border_style="green")
+    table = Table(title="[bold green]Verified Elite Models (Strictly High-Performance Only)[/bold green]", box=ROUNDED, border_style="green")
     table.add_column("Status", width=8, justify="center")
     table.add_column("Model ID", style="bold cyan")
     table.add_column("Provider", style="magenta")
@@ -652,13 +652,13 @@ def interactive_select(
     selected = default_idx
     n = len(options)
 
-    console.print(f"\n[bold cyan]❯ {title}[/bold cyan] [dim](↑/↓ ile gezin, Enter ile seç, Esc ile iptal)[/dim]\n")
+    console.print(f"\n[bold cyan]❯ {title}[/bold cyan] [dim](Use ↑/↓ to navigate, Enter to select, Esc to cancel)[/dim]\n")
 
     def format_line(idx: int) -> str:
         opt = options[idx]
         is_cur = (idx == selected)
         is_active = (opt.get("id") == current_id)
-        active_tag = " \033[32m[AKTİF]\033[0m" if is_active else ""
+        active_tag = " \033[32m[ACTIVE]\033[0m" if is_active else ""
         num_str = f"[{idx+1}] "
         label = opt.get("label") or opt.get("name") or opt.get("id")
         desc = opt.get("desc", "")
@@ -707,7 +707,7 @@ def interactive_select(
                     sys.stdout.write("\r\033[2K\n")
                 sys.stdout.write(f"\033[{n}A")
                 sys.stdout.flush()
-                console.print("[dim]İşlem iptal edildi.[/dim]\n")
+                console.print("[dim]Selection cancelled.[/dim]\n")
                 return None
             elif key.isdigit():
                 val = int(key) - 1

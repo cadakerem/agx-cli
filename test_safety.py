@@ -77,7 +77,7 @@ class TestAgentSafetyInterception(unittest.TestCase):
                 "mock-model"
             ),
             (
-                "Anlaşıldı, işlem iptal edildiği için komut çalıştırılmadı.",
+                "Understood, operation was cancelled.",
                 "",
                 [],
                 "mock-model"
@@ -105,8 +105,8 @@ class TestAgentSafetyInterception(unittest.TestCase):
 
             # Verify tool cancellation message in messages
             tool_msg = [m for m in agent.messages if m.get("role") == "tool"][0]
-            self.assertIn("GÜVENLİK İPTALİ", tool_msg["content"])
-            self.assertIn("onaylanmadı veya iptal edildi", tool_msg["content"])
+            self.assertIn("SAFETY CANCELLED", tool_msg["content"])
+            self.assertIn("rejected or cancelled", tool_msg["content"])
 
     @patch.object(LLMRouter, "stream_completion")
     def test_critical_action_approved_by_user(self, mock_stream):
@@ -118,7 +118,7 @@ class TestAgentSafetyInterception(unittest.TestCase):
                 "mock-model"
             ),
             (
-                "İşlem tamamlandı.",
+                "Operation completed.",
                 "",
                 [],
                 "mock-model"
@@ -165,7 +165,7 @@ class TestTelegramApprovalFlow(unittest.TestCase):
                 chat_id=12345,
                 name="run_command",
                 args={"command": "rm -rf build"},
-                reason="Özyinelemeli dizin silme",
+                reason="Recursive directory deletion",
                 risk_level="CRITICAL",
                 timeout=5.0
             )
@@ -202,7 +202,7 @@ class TestTelegramApprovalFlow(unittest.TestCase):
             item = bridge._pending_approvals[r_id]
             item["approved"] = (action == "appr")
             item["event"].set()
-            bridge.client.answer_callback_query(cb_id, text="✔ Onaylandı")
+            bridge.client.answer_callback_query(cb_id, text="✔ Approved")
 
         t.join(timeout=2.0)
         self.assertTrue(result_holder.get("approved"))

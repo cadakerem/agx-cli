@@ -416,66 +416,65 @@ Active Workspace: {self.workspace}
         if is_pr:
             lines.append(f"# {first_line}")
             lines.append("")
-            lines.append("## 📌 Proje / Değişiklik Özeti")
-            lines.append(f"Bu Pull Request, **{self.workspace}** çalışma alanında AGX ({self.get_model_display_name()}) yardımıyla gerçekleştirilen teknik geliştirmeleri içermektedir.")
+            lines.append("## 📌 Pull Request Summary")
+            lines.append(f"This Pull Request contains technical enhancements performed in **{self.workspace}** assisted by AGX ({self.get_model_display_name()}).")
             lines.append("")
-            lines.append("### 🎯 Hedef ve Kullanıcı İstekleri")
+            lines.append("### 🎯 Objectives & User Requests")
             for i, q in enumerate(user_queries[:5], 1):
                 clean_q = q.replace("\n", " ").strip()[:90]
                 lines.append(f"{i}. {clean_q}")
             lines.append("")
-            lines.append("## 🛠️ Değiştirilen ve Oluşturulan Dosyalar")
+            lines.append("## 🛠️ Modified & Created Files")
             if modified_files:
                 for f in sorted(modified_files):
                     lines.append(f"- `{f}`")
             else:
-                lines.append("- *(Bu oturumda doğrudan dosya yazma/düzenleme aracı çağrılmadı)*")
+                lines.append("- *(No direct file modification tools were executed in this session)*")
             lines.append("")
             if explored_files:
-                lines.append("### 🔍 İncelenen / Referans Verilen Dosyalar")
+                lines.append("### 🔍 Inspected / Referenced Files")
                 for f in sorted(explored_files):
                     lines.append(f"- `{f}`")
                 lines.append("")
-            if executed_commands:
-                lines.append("## 🧪 Doğrulama ve Çalıştırılan Komutlar")
-                lines.append("```bash")
-                for cmd in executed_commands[:10]:
-                    lines.append(cmd)
-                lines.append("```")
-                lines.append("")
-            lines.append("## 📝 İlgili Notlar ve Oturum Bilgisi")
-            lines.append(f"- **Oturum Kimliği:** `{self.session_id}`")
-            lines.append(f"- **Model:** `{self.get_model_display_name()}`")
-            lines.append(f"- **Tarih:** `{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`")
-        else:
-            lines.append(f"# AGX Teknik Oturum Raporu — {self.session_id}")
+            lines.append("## 🧪 Verification & Executed Commands")
+            lines.append("```bash")
+            for cmd in executed_commands[:10]:
+                lines.append(cmd)
+            lines.append("```")
             lines.append("")
-            lines.append(f"> **Tarih:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ")
-            lines.append(f"> **Çalışma Alanı:** `{self.workspace}`  ")
+            lines.append("## 📝 Session & Architecture Notes")
+            lines.append(f"- **Session ID:** `{self.session_id}`")
+            lines.append(f"- **Model:** `{self.get_model_display_name()}`")
+            lines.append(f"- **Timestamp:** `{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`")
+        else:
+            lines.append(f"# AGX Technical Session Report — {self.session_id}")
+            lines.append("")
+            lines.append(f"> **Timestamp:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ")
+            lines.append(f"> **Workspace:** `{self.workspace}`  ")
             lines.append(f"> **Model:** {self.get_model_display_name()}  ")
-            lines.append(f"> **Toplam Kullanıcı Turu:** {len(user_queries)}  ")
+            lines.append(f"> **Total User Turns:** {len(user_queries)}  ")
             lines.append("")
             lines.append("---")
             lines.append("")
-            lines.append("## 1. 📊 Oturum İstatistikleri & Araç Kullanımı")
+            lines.append("## 1. 📊 Session Statistics & Tool Usage")
             if tool_counts:
                 for t_name, count in sorted(tool_counts.items(), key=lambda x: -x[1]):
-                    lines.append(f"- **`{t_name}`**: {count} çağrı")
+                    lines.append(f"- **`{t_name}`**: {count} calls")
             else:
-                lines.append("- *(Araç çağrısı yapılmadı, doğrudan çıkarım oturumu)*")
+                lines.append("- *(No tool calls, pure inference session)*")
             lines.append("")
             if modified_files:
-                lines.append("### ✍️ Düzenlenen / Yazılan Dosyalar")
+                lines.append("### ✍️ Modified / Written Files")
                 for f in sorted(modified_files):
                     lines.append(f"- `{f}`")
                 lines.append("")
             if explored_files:
-                lines.append("### 🔍 İncelenen Dosyalar")
+                lines.append("### 🔍 Inspected Files")
                 for f in sorted(explored_files):
                     lines.append(f"- `{f}`")
                 lines.append("")
             if executed_commands:
-                lines.append("### ⚡ Terminal Komutları")
+                lines.append("### ⚡ Terminal Commands")
                 lines.append("```bash")
                 for c in executed_commands:
                     lines.append(c)
@@ -611,7 +610,7 @@ Active Workspace: {self.workspace}
                         c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl))
                         approved = c_handler(name, args, reason, risk_level)
                         if not approved:
-                            cancel_msg = f"⚠️ GÜVENLİK İPTALİ: Bu kritik eylem kullanıcı tarafından onaylanmadı veya iptal edildi ('{reason}'). Eylem kesinlikle çalıştırılmadı."
+                            cancel_msg = f"⚠️ SAFETY CANCELLED: This critical action was rejected or cancelled by the user ('{reason}'). The action was strictly NOT executed."
                             if on_tool_finish:
                                 on_tool_finish(name, cancel_msg)
                             self.messages.append({

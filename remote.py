@@ -256,19 +256,19 @@ class TelegramRemoteBridge:
 
         # Send greeting to authorized chat
         start_msg = (
-            f"🟢 *AGX Remote Bridge Active (Eşzamanlı Mod)*\n\n"
+            f"🟢 *AGX Remote Bridge Active (Concurrent Mode)*\n\n"
             f"📁 *Workspace*: `{self.agent.workspace}`\n"
             f"🧠 *Model*: `{self.agent.get_model_display_name()}`\n"
             f"🆔 *Session*: `{self.agent.session_id}`\n\n"
-            f"🎙️ *Sesli mesaj* veya metin göndererek doğrudan yönetebilirsiniz.\n"
-            f"💻 Masanızdayken terminalden, dışarıdayken buradan eşzamanlı yazabilirsiniz!\n\n"
-            f"Komutlar:\n"
-            f"• `/status` – Oturum ve model durumu\n"
-            f"• `/model <id>` – Model değiştirme\n"
-            f"• `/git <status|diff|log>` – Git durumunu sorgulama\n"
-            f"• `/usage` – Kota ve hız metrikleri\n"
-            f"• `/thought` – Son düşünce adımları\n"
-            f"• `/stop` – Köprüyü kapat"
+            f"🎙️ Send voice notes or text messages to command AGX.\n"
+            f"💻 Dual-Screen active: use terminal and Telegram simultaneously!\n\n"
+            f"Commands:\n"
+            f"• `/status` – Session & model status\n"
+            f"• `/model <id>` – Switch model\n"
+            f"• `/git <status|diff|log>` – Inspect git status\n"
+            f"• `/usage` – View quota & latency metrics\n"
+            f"• `/thought` – View latest reasoning steps\n"
+            f"• `/stop` – Detach remote bridge"
         )
         if primary_chat:
             self.client.send_message(primary_chat, start_msg)
@@ -305,7 +305,7 @@ class TelegramRemoteBridge:
                         from_user = cb.get("from", {})
                         from_id = from_user.get("id")
                         if from_id not in self.allowed_chat_ids:
-                            self.client.answer_callback_query(cb_id, text="⛔ Yetkisiz işlem.")
+                            self.client.answer_callback_query(cb_id, text="⛔ Unauthorized action.")
                             continue
 
                         if cb_data.startswith("appr:") or cb_data.startswith("rejc:"):
@@ -316,14 +316,14 @@ class TelegramRemoteBridge:
                                 item["approved"] = approved
                                 item["event"].set()
 
-                                ans_text = "✔ Onaylandı, işlem yürütülüyor..." if approved else "✖ İptal Edildi, işlem durduruldu."
+                                ans_text = "✔ Approved, executing action..." if approved else "✖ Rejected, action halted."
                                 self.client.answer_callback_query(cb_id, text=ans_text)
 
                                 cb_msg = cb.get("message", {})
                                 m_chat_id = cb_msg.get("chat", {}).get("id")
                                 m_id = cb_msg.get("message_id")
                                 if m_chat_id and m_id:
-                                    status_badge = "\n\n✅ *ONAYLANDI (Çalıştırılıyor...)*" if approved else "\n\n❌ *REDDEDİLDİ (İşlem iptal edildi)*"
+                                    status_badge = "\n\n✅ *APPROVED (Executing...)*" if approved else "\n\n❌ *REJECTED (Cancelled)*"
                                     new_text = item.get("text", "") + status_badge
                                     self.client.edit_message_text(m_chat_id, m_id, new_text, reply_markup=None)
                         continue
@@ -383,7 +383,7 @@ class TelegramRemoteBridge:
                 if git_summary:
                     msg += f"\n\n{git_summary}"
                 msg += f"\n\n_⚡ {dur:.1f}s • {tokens} tok • {model_used}_"
-                self.client.send_message(primary_chat, f"💻 *Terminal Yanıtı*:\n\n{msg}")
+                self.client.send_message(primary_chat, f"💻 *Terminal Response*:\n\n{msg}")
             except Exception:
                 pass
 
@@ -481,7 +481,7 @@ class TelegramRemoteBridge:
                 self.client.send_message(chat_id, f"❌ Git execution error: `{e}`")
 
         elif raw_cmd in ["/test-loop", "/loop", "/tdd"]:
-            self.client.send_message(chat_id, f"🧪 *Test-Loop Başlatılıyor* (`{arg or 'varsayılan testler'}`)...")
+            self.client.send_message(chat_id, f"🧪 *Starting Test-Loop* (`{arg or 'default tests'}`)...")
             clean_cmd = arg.strip()
             if not clean_cmd:
                 ws = pathlib.Path(self.agent.workspace)
@@ -498,21 +498,21 @@ class TelegramRemoteBridge:
             arg_lower = (arg or "").lower().strip()
             if raw_cmd == "/yolo" or arg_lower in ["auto", "yolo", "all", "accept-all"]:
                 self.agent.approval_mode = "auto"
-                self.client.send_message(chat_id, "🟢 *Tam Otonom Mod (YOLO) Aktif*\nKritik eylemler ve tüm dosya düzenlemeleri onay sorulmadan otomatik yürütülecek.")
+                self.client.send_message(chat_id, "🟢 *Autonomous Mode (YOLO) Active*\nAll critical actions and file modifications will execute without confirmation.")
             elif raw_cmd == "/safe" or arg_lower in ["smart", "safe", "default"]:
                 self.agent.approval_mode = "smart"
-                self.client.send_message(chat_id, "🟡 *Akıllı Güvenlik Modu Aktif*\nYalnızca yıkıcı komutlarda ve kritik dosya üzerine yazmalarda onay butonları gönderilecek.")
+                self.client.send_message(chat_id, "🟡 *Smart Security Mode (Safe) Active*\nConfirmation buttons will only be prompted for destructive commands and critical files.")
             elif arg_lower in ["strict", "ask", "ask-all"]:
                 self.agent.approval_mode = "strict"
-                self.client.send_message(chat_id, "🔴 *Sıkı Denetim Modu Aktif*\nTüm dosya düzenlemeleri ve komut yürütmelerinde onay butonları gönderilecek.")
+                self.client.send_message(chat_id, "🔴 *Strict Review Mode Active*\nConfirmation buttons will be prompted for all file edits and commands.")
             else:
                 curr = getattr(self.agent, "approval_mode", "smart")
                 self.client.send_message(
                     chat_id,
-                    f"🛡️ *AGX Onay Modu*: `{curr.upper()}`\n\n"
-                    f"• `/yolo` veya `/approval auto` – Tam otonom onay\n"
-                    f"• `/safe` veya `/approval smart` – Yalnızca kritiklerde sor\n"
-                    f"• `/approval strict` – Her eylemde sor"
+                    f"🛡️ *AGX Approval Mode*: `{curr.upper()}`\n\n"
+                    f"• `/yolo` or `/approval auto` – Autonomous execution\n"
+                    f"• `/safe` or `/approval smart` – Prompts on critical actions only\n"
+                    f"• `/approval strict` – Prompts on every action"
                 )
 
         else:
@@ -544,7 +544,7 @@ class TelegramRemoteBridge:
         duration = voice_obj.get("duration", 0)
         console.print(f"[bold cyan]🎙️ Received Telegram Voice Note[/bold cyan] [dim]({duration}s)[/dim]")
         self.client.send_chat_action(chat_id, "typing")
-        self.client.send_message(chat_id, f"🎙️ *Ses kaydı alındı* ({duration}s), çevriliyor...")
+        self.client.send_message(chat_id, f"🎙️ *Voice Note Received* ({duration}s), transcribing...")
 
         try:
             file_info = self.client.get_file(file_id)
@@ -557,7 +557,7 @@ class TelegramRemoteBridge:
             transcribed = self.transcribe_voice(audio_bytes, filename=f"voice{ext}")
 
             if not transcribed:
-                self.client.send_message(chat_id, "⚠️ Ses kaydından anlaşılır bir metin çıkarılamadı.")
+                self.client.send_message(chat_id, "⚠️ Could not transcribe clear speech from voice note.")
                 return
 
             console.print(f"[bold green]✔ Groq Whisper:[/bold green] \"{transcribed}\"")
@@ -567,7 +567,7 @@ class TelegramRemoteBridge:
             self._handle_prompt(chat_id, transcribed)
         except Exception as e:
             console.print(f"[bold red]Voice transcription error:[/bold red] {e}")
-            self.client.send_message(chat_id, f"❌ *Ses Çeviri Hatası*: `{e}`")
+            self.client.send_message(chat_id, f"❌ *Transcription Error*: `{e}`")
 
     def get_git_change_summary(self) -> Optional[str]:
         """Returns brief post-turn git diff statistics if repository was modified."""
@@ -609,7 +609,7 @@ class TelegramRemoteBridge:
             if len(file_lines) > 4:
                 files_str += f" ve +{len(file_lines) - 4} dosya"
 
-            return f"📂 *Değişiklikler*: {files_str} ({summary_line})"
+            return f"📂 *Changes*: {files_str} ({summary_line})"
         except Exception:
             return None
 
@@ -633,21 +633,21 @@ class TelegramRemoteBridge:
         else:
             target_str = raw_target
 
-        risk_badge = "🔴 *KRİTİK EYLEM*" if risk_level == "CRITICAL" else "🟡 *YÜKSEK RİSK*"
+        risk_badge = "🔴 *CRITICAL ACTION*" if risk_level == "CRITICAL" else "🟡 *HIGH RISK*"
         prompt_text = (
-            f"🛡️ *GÜVENLİK ONAYI GEREKİYOR*\n\n"
-            f"• *Araç*: `{name}`\n"
-            f"• *Risk Seviyesi*: {risk_badge}\n"
-            f"• *Neden*: _{reason}_\n"
-            f"• *Hedef*: `{target_str}`\n\n"
-            f"⚠️ _Bu eylemin çalıştırılmasına onay veriyor musunuz? (60s zaman aşımı)_"
+            f"🛡️ *SECURITY APPROVAL REQUIRED*\n\n"
+            f"• *Tool*: `{name}`\n"
+            f"• *Risk Level*: {risk_badge}\n"
+            f"• *Reason*: _{reason}_\n"
+            f"• *Target*: `{target_str}`\n\n"
+            f"⚠️ _Do you approve executing this action? (60s timeout)_"
         )
 
         keyboard = {
             "inline_keyboard": [
                 [
-                    {"text": "✅ Onayla (Çalıştır)", "callback_data": f"appr:{req_id}"},
-                    {"text": "❌ Reddet (İptal)", "callback_data": f"rejc:{req_id}"}
+                    {"text": "✅ Approve (Execute)", "callback_data": f"appr:{req_id}"},
+                    {"text": "❌ Reject (Cancel)", "callback_data": f"rejc:{req_id}"}
                 ]
             ]
         }
@@ -660,7 +660,7 @@ class TelegramRemoteBridge:
         }
         self._pending_approvals[req_id] = item
 
-        console.print(f"[bold yellow]⚠️  Telegram onayı bekleniyor: {name} (Risk: {risk_level}, ID: {req_id})...[/bold yellow]")
+        console.print(f"[bold yellow]⚠️  Waiting for Telegram approval: {name} (Risk: {risk_level}, ID: {req_id})...[/bold yellow]")
 
         try:
             res = self.client.send_message_with_keyboard(chat_id, prompt_text, keyboard)
@@ -668,19 +668,19 @@ class TelegramRemoteBridge:
 
             signaled = ev.wait(timeout=timeout)
             if not signaled:
-                console.print(f"[bold red]⏰ Telegram onay süresi doldu ({req_id}). Otomatik iptal edildi.[/bold red]")
+                console.print(f"[bold red]⏰ Telegram approval timed out ({req_id}). Auto-rejected.[/bold red]")
                 if msg_id:
-                    timeout_text = prompt_text + "\n\n⏰ *Süre Doldu (Otomatik İptal)*"
+                    timeout_text = prompt_text + "\n\n⏰ *Timed Out (Auto-Rejected)*"
                     self.client.edit_message_text(chat_id, msg_id, timeout_text, reply_markup=None)
                 return False
 
             approved = item.get("approved", False)
-            res_str = "ONAYLANDI" if approved else "REDDEDİLDİ"
+            res_str = "APPROVED" if approved else "REJECTED"
             color = "green" if approved else "red"
-            console.print(f"[bold {color}]✔ Telegram onay sonucu: {res_str}[/bold {color}]")
+            console.print(f"[bold {color}]✔ Telegram approval result: {res_str}[/bold {color}]")
             return approved
         except Exception as e:
-            console.print(f"[bold red]Telegram onay mekanizması hatası:[/bold red] {e}")
+            console.print(f"[bold red]Telegram approval mechanism error:[/bold red] {e}")
             return False
         finally:
             self._pending_approvals.pop(req_id, None)
@@ -688,7 +688,7 @@ class TelegramRemoteBridge:
     def _handle_prompt(self, chat_id: int, prompt: str):
         if hasattr(self.agent, "turn_lock"):
             if not self.agent.turn_lock.acquire(blocking=False):
-                self.client.send_message(chat_id, "⏳ *Ajan Meşgul*: Şu anda yerel terminalde bir işlem yürütülüyor. Lütfen bitmesini bekleyin.")
+                self.client.send_message(chat_id, "⏳ *Agent Busy*: Another task is currently running in the local terminal. Please wait...")
                 return
 
         # Thread-safely clear and interrupt active terminal prompt session to prevent screen collision
@@ -763,7 +763,7 @@ class TelegramRemoteBridge:
                     first_line = res_str.splitlines()[0] if res_str else "Done"
                     is_err = "error" in first_line.lower() or "failed" in first_line.lower()
                     status_icon = "⚠️" if is_err else "✔"
-                    self.client.send_message(chat_id, f"{status_icon} *Çıktı*: `{first_line[:80]}`")
+                    self.client.send_message(chat_id, f"{status_icon} *Output*: `{first_line[:80]}`")
                 elif name in ["write_file", "edit_file"]:
                     self.client.send_message(chat_id, f"✔ *Kaydedildi*")
                 elif name == "invoke_subagent":
@@ -772,7 +772,7 @@ class TelegramRemoteBridge:
             def on_attached(files: List[str]):
                 handler.on_attached_files(files)
                 f_list = ", ".join([os.path.basename(f) for f in files])
-                self.client.send_message(chat_id, f"📎 *Bağlam yüklendi*: `{f_list}`")
+                self.client.send_message(chat_id, f"📎 *Attached Context*: `{f_list}`")
 
             def on_confirm(t_name: str, t_args: dict, t_reason: str, t_risk: str = "HIGH") -> bool:
                 return self.request_approval(chat_id, t_name, t_args, t_reason, risk_level=t_risk)

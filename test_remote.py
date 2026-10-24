@@ -120,7 +120,7 @@ class TestRemoteBridge(unittest.TestCase):
         agent_mock = MagicMock()
         bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
         bridge.client.send_message = MagicMock()
-        bridge.get_git_change_summary = MagicMock(return_value="📂 *Değişiklikler*: `router.py` (1 file changed, 1 insertion(+))")
+        bridge.get_git_change_summary = MagicMock(return_value="📂 *Changes*: `router.py` (1 file changed, 1 insertion(+))")
 
         # Simulate agent invoking callbacks during run_turn
         def fake_run_turn(**kwargs):
@@ -130,7 +130,7 @@ class TestRemoteBridge(unittest.TestCase):
                 on_tool_start("edit_file", {"path": "agx/router.py"})
             if on_tool_finish:
                 on_tool_finish("edit_file", "success")
-            return "Tamamlandı.", "Groq LPU (120B)", 0.8, 42
+            return "Completed.", "Groq LPU (120B)", 0.8, 42
 
         agent_mock.run_turn = fake_run_turn
         bridge._handle_prompt(5716841896, "router'ı güncelle")
@@ -144,8 +144,8 @@ class TestRemoteBridge(unittest.TestCase):
 
         # Verify final response contains git summary & performance footer
         final_call = bridge.client.send_message.call_args_list[-1][0][1]
-        self.assertIn("Tamamlandı.", final_call)
-        self.assertIn("📂 *Değişiklikler*", final_call)
+        self.assertIn("Completed.", final_call)
+        self.assertIn("📂 *Changes*", final_call)
         self.assertIn("Groq LPU (120B)", final_call)
 
     def test_background_thread_lifecycle(self):
@@ -177,7 +177,7 @@ class TestRemoteBridge(unittest.TestCase):
         bridge._handle_prompt(5716841896, "ikinci istek")
 
         # Telegram should get busy message
-        busy_calls = [c for c in bridge.client.send_message.call_args_list if "Ajan Meşgul" in c[0][1]]
+        busy_calls = [c for c in bridge.client.send_message.call_args_list if "Agent Busy" in c[0][1]]
         self.assertTrue(len(busy_calls) > 0)
 
         # Release lock
@@ -193,7 +193,7 @@ class TestRemoteBridge(unittest.TestCase):
         self.assertTrue(any("Terminal Prompt" in c[0][1] for c in bridge.client.send_message.call_args_list))
 
         bridge.notify_terminal_finish("cevap metni", "Groq LPU", 1.5, 80)
-        self.assertTrue(any("Terminal Yanıtı" in c[0][1] for c in bridge.client.send_message.call_args_list))
+        self.assertTrue(any("Terminal Response" in c[0][1] for c in bridge.client.send_message.call_args_list))
 
 if __name__ == "__main__":
     unittest.main()

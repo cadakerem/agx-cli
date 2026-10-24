@@ -15,114 +15,44 @@ SESSIONS_DIR = Path.home() / ".agx" / "sessions"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 LATEST_SESSION_FILE = SESSIONS_DIR / "session_latest.jsonl"
 
-PROJECT_METADATA = {
-    # FinTech and Algorithmic Trading
-    "kbkfinbot": ("Algorithmic crypto and BIST trading bot, Binance API integration, backtesting framework, LightweightCharts", "FinTech and Trading"),
-    "quant-lab": ("Quantitative research, statistical arbitrage, ML trade bot simulations (Advanced_AI_Trade_Bot)", "FinTech and Trading"),
-    "portfolio-ai": ("Automated portfolio tracking, asset allocation, performance analytics", "FinTech and Trading"),
-
-    # Autonomous AI and Agentic Systems
-    "agx": ("Antigravity-X: Zero-cost terminal coding assistant with Nvidia 550B and Groq 120B router, Obsidian symlinks", "Autonomous AI and Agents"),
-    "agentic-studio": ("Autonomous multi-agent video/content pipeline studio with Kanban UI and settings", "Autonomous AI and Agents"),
-    "reviewforge": ("Automated code review and pull request QA inspector agent", "Autonomous AI and Agents"),
-    "agentic-vault": ("Obsidian plugin for Git-backed AI configuration and automated vault agent", "Autonomous AI and Agents"),
-    "agentic-vault-rewrite": ("Refactored modular architecture of Agentic Vault Obsidian plugin", "Autonomous AI and Agents"),
-    "llm-proxy-cli": ("Universal CLI proxy routing requests between cloud and local LLM providers", "Autonomous AI and Agents"),
-    "ecc": ("Enterprise Coding Catalog: 300+ skills, 71+ subagents, language rules", "Autonomous AI and Agents"),
-    "free-claude-code": ("Open Claude Code runner and tools", "Autonomous AI and Agents"),
-
-    # Systems, Hardware and Security
-    "tetherdisplay": ("USB tethering second-screen display utility for iPad/Linux/Windows", "Systems and Hardware Utilities"),
-    "tetherpad": ("Virtual touchpad and macro deck input controller over USB tethering", "Systems and Hardware Utilities"),
-    "amnesic-ghost-framework": ("Ephemeral security and penetration testing automation framework", "Security and Systems"),
-    "amnesic-shell": ("Privacy-preserving, zero-history ephemeral shell environment", "Security and Systems"),
-
-    # Game Dev, Web and Visual Tools
-    "sprite-packer-cli": ("High-performance 2D sprite sheet packer CLI using MaxRects bin packing algorithm", "Graphics and Game Tools"),
-    "sprite-packer-web": ("Interactive WebGL / Canvas sprite packing and animation preview UI", "Graphics and Game Tools"),
-    "tlou-simulation": ("The Last of Us fungal infection spread and survival simulation in Python", "Simulations and Games"),
-    "chase-runner": ("2D arcade runner game engine with procedural obstacle generation", "Simulations and Games"),
-    "coffin-clash": ("Multiplayer arena / card strategy battle game prototype", "Simulations and Games"),
-    "cadakerem.github.io": ("Personal portfolio website (React 19, Vite, Tailwind CSS v4, Framer Motion) at cadakerem.me", "Web Portfolio"),
-}
-
-def scan_user_portfolio(workspace: str) -> str:
+def scan_hafiza_projects(workspace: str) -> str:
     """
-    Dynamically scans GitHub root, Sandbox, and AI-Hafıza on disk
-    to construct an exhaustive situational awareness portfolio for AGX.
+    Dynamically scans AI-Hafıza notes on disk to provide a lightweight,
+    token-efficient project index following the Antigravity on-demand strategy.
     """
-    github_root = Path.home() / "Documents" / "GitHub"
-    sandbox_root = github_root / "sandbox"
     hafiza_root = Path.home() / "ObsidianVault" / "AI-Hafıza"
+    if not hafiza_root.exists():
+        return "[AI-HAFIZA: Not found]"
 
-    discovered_projects = {}
-
-    # 1. Scan Sandbox
-    if sandbox_root.exists():
-        for d in sorted(sandbox_root.iterdir()):
-            if d.is_dir() and not d.name.startswith("."):
-                name_lower = d.name.lower()
-                meta = PROJECT_METADATA.get(name_lower)
-                desc = meta[0] if meta else "Active sandbox project"
-                category = meta[1] if meta else "Sandbox Lab"
-                discovered_projects[d.name] = {
-                    "path": str(d),
-                    "category": category,
-                    "desc": desc
-                }
-
-    # 2. Scan GitHub root
-    if github_root.exists():
-        for d in sorted(github_root.iterdir()):
-            if d.is_dir() and not d.name.startswith(".") and d.name.lower() not in ["sandbox", "agentic-vault-backup.git"]:
-                name_lower = d.name.lower()
-                if d.name not in discovered_projects:
-                    meta = PROJECT_METADATA.get(name_lower)
-                    desc = meta[0] if meta else "Standalone GitHub repository"
-                    category = meta[1] if meta else "Independent Repo"
-                    discovered_projects[d.name] = {
-                        "path": str(d),
-                        "category": category,
-                        "desc": desc
-                    }
-
-    # Identify active workspace project
-    current_path = Path(workspace).resolve()
-    active_proj_name = None
-    for name, p_info in discovered_projects.items():
-        if Path(p_info["path"]).resolve() == current_path:
-            active_proj_name = name
-            break
-
-    # Group projects by category
-    categories = {}
-    for name, p_info in discovered_projects.items():
-        cat = p_info["category"]
-        categories.setdefault(cat, []).append((name, p_info))
+    notes = []
+    for p in sorted(hafiza_root.glob("*.md")):
+        stem = p.stem
+        summary = ""
+        try:
+            for l in p.read_text(encoding="utf-8", errors="ignore").splitlines()[:10]:
+                l = l.strip()
+                if l.startswith("# "):
+                    summary = l.replace("# ", "").strip()
+                    break
+        except Exception:
+            pass
+        notes.append((stem, summary or stem))
 
     lines = [
-        "[USER ECOSYSTEM AND FULL REPOSITORY PORTFOLIO]",
-        "User: Kerem (Senior Systems Architect, Quantitative Engineer and Full-Stack Developer).",
-        f"Total Discovered Projects on Disk: {len(discovered_projects)} projects."
+        "[CENTRAL KNOWLEDGE VAULT & ACTIVE ROADMAP (AI-HAFIZA)]",
+        f"Vault Path: {hafiza_root}",
+        f"Indexed Projects and ADR Notes: {len(notes)} files",
+        "",
+        "Available Project Documents in AI-Hafıza:"
     ]
+    for stem, summary in notes:
+        lines.append(f"• {stem}: {summary}")
 
-    if active_proj_name:
-        p_path = discovered_projects[active_proj_name]["path"]
-        p_desc = discovered_projects[active_proj_name]["desc"]
-        lines.append(f"● CURRENT ACTIVE WORKSPACE PROJECT: {active_proj_name} ({p_path})")
-        lines.append(f"  Description: {p_desc}")
-
-    lines.append("\nProject Directory Breakdown:")
-    for cat_name, p_list in categories.items():
-        lines.append(f"• {cat_name}:")
-        for name, p_info in p_list:
-            is_active_str = " [ACTIVE WORKSPACE]" if name == active_proj_name else ""
-            p_path = p_info["path"]
-            p_desc = p_info["desc"]
-            lines.append(f"  - {name}{is_active_str} ({p_path}): {p_desc}")
-
-    lines.append("• Central Knowledge Vault:")
-    lines.append(f"  - AI-Hafıza ({hafiza_root}): Central Obsidian vault with cadakerem-portfolio.md, GitHub_Master_Plani.md, agx-antigravity-asistan.md, and system ADRs.")
+    lines.append("")
+    lines.append("[ANTIGRAVITY ON-DEMAND RETRIEVAL STRATEGY]")
+    lines.append("- Full codebases and lengthy files are intentionally NOT loaded into prompt context upfront to preserve token quota and maximize reasoning speed.")
+    lines.append("- Imitate Antigravity: When asked strategic questions (e.g. 'ne yapabiliriz?', 'neler yapabiliriz?', roadmap, architecture) or working on code, YOU USE YOUR TOOLS (read_file on AI-Hafıza notes, or list_dir / read_file on project directories) to inspect the details on-demand!")
+    lines.append(f"● Active Workspace: {workspace}")
 
     return "\n".join(lines)
 
@@ -181,7 +111,7 @@ class Agent:
 
         rules = get_system_rules()
         skills = build_skills_summary()
-        portfolio = scan_user_portfolio(self.workspace)
+        portfolio = scan_hafiza_projects(self.workspace)
         current_time = datetime.now().isoformat()
 
         prompt = f"""You are AGX, an elite autonomous software engineering agent built on the Antigravity architecture.

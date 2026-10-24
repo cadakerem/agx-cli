@@ -30,18 +30,16 @@ def make_toolbar(agent: Agent):
     def toolbar():
         try:
             cols = shutil.get_terminal_size().columns
-            line = "─" * (cols - 1)
-
             mode_label = "auto" if agent.router.current_model == "auto" else "manual"
             model_label = agent.get_model_display_name()
             quota_label = agent.get_quota_display()
 
             raw_status = f"{mode_label} · {model_label} · {quota_label}"
-            padding = max(0, cols - len(raw_status) - 2)
+            line_len = max(0, cols - len(raw_status) - 3)
+            line = "─" * line_len
 
             return HTML(
-                f'<style fg="#555555">{line}</style>\n'
-                f'{" " * padding}'
+                f'<style fg="#555555">{line}</style> '
                 f'<style fg="#00d75f">{mode_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{model_label}</style>'

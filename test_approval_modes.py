@@ -118,14 +118,57 @@ class TestApprovalModes(unittest.TestCase):
         agent = Agent(approval_mode="smart")
         tb = make_toolbar(agent)()
         self.assertIn("Safe", tb.value)
+        # Verify that Safe is left-aligned before the mode and model labels
+        idx_safe = tb.value.find("Safe")
+        idx_auto = tb.value.find("auto")
+        self.assertLess(idx_safe, idx_auto)
 
         agent.approval_mode = "auto"
         tb_auto = make_toolbar(agent)()
         self.assertIn("Auto-Approve", tb_auto.value)
+        idx_auto_appr = tb_auto.value.find("Auto-Approve")
+        idx_mode = tb_auto.value.find("auto")
+        self.assertLess(idx_auto_appr, idx_mode)
 
         agent.approval_mode = "strict"
         tb_strict = make_toolbar(agent)()
         self.assertIn("Strict", tb_strict.value)
+
+    def test_interactive_approval_selection(self):
+        agent = Agent(approval_mode="smart")
+        with patch("cli.interactive_select") as mock_sel:
+            mock_sel.return_value = {"id": "auto", "label": "Auto-Approve"}
+            handle_slash_command("/approval", agent)
+            self.assertEqual(agent.approval_mode, "auto")
+            mock_sel.assert_called_once()
+
+        with patch("cli.interactive_select") as mock_sel:
+            mock_sel.return_value = {"id": "strict", "label": "Strict"}
+            handle_slash_command("/approval", agent)
+            self.assertEqual(agent.approval_mode, "strict")
+
+    def test_interactive_model_selection(self):
+        agent = Agent()
+        with patch("cli.interactive_select") as mock_sel:
+            mock_sel.return_value = {"id": "openai/gpt-oss-120b"}
+            handle_slash_command("/model", agent)
+            self.assertEqual(agent.router.current_model, "openai/gpt-oss-120b")
+            mock_sel.assert_called_once()
+
+    def test_interactive_select_fallback(self):
+        from ui import interactive_select
+        options = [
+            {"id": "opt1", "label": "First"},
+            {"id": "opt2", "label": "Second"}
+        ]
+        with patch("builtins.input", return_value="2"):
+            chosen = interactive_select("Test", options)
+            self.assertIsNotNone(chosen)
+            self.assertEqual(chosen["id"], "opt2")
+
+        with patch("builtins.input", return_value=""):
+            chosen_cancel = interactive_select("Test", options)
+            self.assertIsNone(chosen_cancel)
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,7 @@ from ui import (
     SLASH_COMMANDS,
     SLASH_ALIASES,
     AVAILABLE_MODELS,
+    interactive_select,
     console
 )
 
@@ -59,21 +60,21 @@ def make_toolbar(agent: Agent):
                 appr_label = "Safe"
                 appr_style = "#8be9fd"
 
-            raw_appr = f" · {appr_label}"
-            appr_tag = f'<style fg="#555555"> · </style><style fg="{appr_style}"><b>{appr_label}</b></style>'
+            raw_left = f" {appr_label}"
+            left_tag = f' <style fg="{appr_style}"><b>{appr_label}</b></style>'
 
-            raw_status = f"{mode_label} · {model_label} · {quota_label}{raw_appr}{raw_remote}"
-            padding = max(0, cols - len(raw_status) - 4)
+            raw_right = f"{mode_label} · {model_label} · {quota_label}{raw_remote}"
+            padding = max(1, cols - len(raw_left) - len(raw_right) - 4)
 
             return HTML(
                 f'<style fg="#555555">{line}</style>\n'
+                f'{left_tag}'
                 f'{" " * padding}'
                 f'<style fg="#00d75f">{mode_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{model_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{quota_label}</style>'
-                f'{appr_tag}'
                 f'{remote_tag}'
             )
         except Exception:
@@ -268,8 +269,47 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             agent.approval_mode = "strict"
             console.print("[bold red]✔ Sıkı Denetim Modu aktif edildi.[/bold red] Tüm dosya düzenlemeleri ve komut yürütmelerinde onay talep edilecek.\n")
         else:
-            from safety import print_approval_modes
-            print_approval_modes(agent.approval_mode)
+            approval_options = [
+                {
+                    "id": "smart",
+                    "num": "1",
+                    "label": "Safe (Akıllı Güvenlik - Varsayılan)",
+                    "desc": "Yıkıcı komutlarda (rm -rf, git reset) ve kritik dosyalarda sorar.",
+                    "style": "cyan"
+                },
+                {
+                    "id": "auto",
+                    "num": "2",
+                    "label": "Auto-Approve (YOLO / Tam Otonom)",
+                    "desc": "Onay sormaz, tüm işlemleri doğrudan yürütür.",
+                    "style": "green"
+                },
+                {
+                    "id": "strict",
+                    "num": "3",
+                    "label": "Strict (Sıkı Denetim)",
+                    "desc": "Tüm dosya düzenleme ve komut yürütmelerinde önceden onay talep eder.",
+                    "style": "red"
+                }
+            ]
+            current_mode = getattr(agent, "approval_mode", "smart")
+            chosen = interactive_select(
+                title="Onay ve İzin Modunu Seçin (Approval Mode)",
+                options=approval_options,
+                current_id="auto" if current_mode in ["auto", "yolo"] else current_mode
+            )
+            if not chosen:
+                console.print(f"[dim]Mevcut onay modu korundu:[/dim] [bold cyan]{current_mode}[/bold cyan]\n")
+                return False
+
+            mode_id = chosen["id"]
+            agent.approval_mode = mode_id
+            if mode_id == "auto":
+                console.print("[bold green]✔ Tam Otonom Mod (YOLO / Auto-Approve) aktif edildi.[/bold green] Hiçbir eylem için onay sorulmayacak, tüm işlemler doğrudan yürütülecektir.\n")
+            elif mode_id == "strict":
+                console.print("[bold red]✔ Sıkı Denetim Modu aktif edildi.[/bold red] Tüm dosya düzenlemeleri ve komut yürütmelerinde onay talep edilecek.\n")
+            else:
+                console.print("[bold yellow]✔ Akıllı Güvenlik Modu (Safe) aktif edildi.[/bold yellow] Yalnızca yıkıcı komutlarda ve kritik dosya üzerine yazmalarda onay istenecek.\n")
     elif cmd == "/git":
         run_git_command(agent.workspace, arg)
     elif cmd == "/remote-control":
@@ -281,18 +321,16 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         print_models(agent.router.current_model)
     elif cmd == "/model":
         if not arg:
-            print_model_picker(agent.router.current_model)
-            try:
-                choice = input("Select model [1-5, name, or Enter to cancel]: ").strip()
-            except (KeyboardInterrupt, EOFError):
-                console.print("\n[dim]Model change cancelled.[/dim]\n")
+            chosen = interactive_select(
+                title="Aktif AI Modelini Seçin",
+                options=AVAILABLE_MODELS,
+                current_id=agent.router.current_model
+            )
+            if not chosen:
+                console.print(f"[dim]Mevcut model korundu:[/dim] [bold cyan]{agent.router.current_model}[/bold cyan]\n")
                 return False
 
-            if not choice:
-                console.print(f"[dim]Keeping active model:[/dim] [bold cyan]{agent.router.current_model}[/bold cyan]\n")
-                return False
-
-            model_arg = resolve_model_argument(choice)
+            model_arg = resolve_model_argument(chosen["id"])
         else:
             model_arg = resolve_model_argument(arg)
 

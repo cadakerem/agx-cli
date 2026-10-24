@@ -548,6 +548,194 @@ def print_model_picker(current_model: str):
         )
     console.print(table)
 
+def read_terminal_key() -> str:
+    """Reads a single keypress or arrow key sequence across Windows and Unix."""
+    if sys.platform == "win32":
+        import msvcrt
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):
+            ch2 = msvcrt.getwch()
+            if ch2 == "H":
+                return "up"
+            elif ch2 == "P":
+                return "down"
+            elif ch2 == "K":
+                return "left"
+            elif ch2 == "M":
+                return "right"
+            elif ch2 == "G":
+                return "home"
+            elif ch2 == "O":
+                return "end"
+            return "special"
+        elif ch in ("\r", "\n"):
+            return "enter"
+        elif ch == "\x1b":
+            return "escape"
+        elif ch == "\x03":
+            return "interrupt"
+        return ch
+    else:
+        import tty, termios
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd)
+            ch = sys.stdin.read(1)
+            if ch == "\x1b":
+                ch2 = sys.stdin.read(1)
+                if ch2 == "[":
+                    ch3 = sys.stdin.read(1)
+                    if ch3 == "A":
+                        return "up"
+                    elif ch3 == "B":
+                        return "down"
+                    elif ch3 == "C":
+                        return "right"
+                    elif ch3 == "D":
+                        return "left"
+                    elif ch3 == "H":
+                        return "home"
+                    elif ch3 == "F":
+                        return "end"
+                return "escape"
+            elif ch in ("\r", "\n"):
+                return "enter"
+            elif ch == "\x03":
+                return "interrupt"
+            return ch
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+def interactive_select(
+    title: str,
+    options: List[Dict[str, Any]],
+    current_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """
+    Renders an in-line interactive selector with arrow keys (Up/Down) and Enter.
+    Supports 1-9 direct number selection, Esc/Ctrl+C to cancel.
+    Falls back gracefully to standard input if not attached to a TTY.
+    """
+    if not options:
+        return None
+
+    default_idx = 0
+    if current_id:
+        for i, opt in enumerate(options):
+            if opt.get("id") == current_id or opt.get("num") == current_id:
+                default_idx = i
+                break
+
+    # Non-interactive fallback (e.g. tests, background, or pipe)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        console.print(f"[bold cyan]{title}[/bold cyan]")
+        for i, opt in enumerate(options):
+            is_active = (opt.get("id") == current_id)
+            active_mark = " (ACTIVE)" if is_active else ""
+            console.print(f"  [{i+1}] {opt.get('label') or opt.get('name')}{active_mark}")
+        try:
+            choice = input("Select [number, id, or Enter to cancel]: ").strip()
+            if not choice:
+                return None
+            if choice.isdigit():
+                idx = int(choice) - 1
+                if 0 <= idx < len(options):
+                    return options[idx]
+            for opt in options:
+                if choice.lower() in [opt.get("id", "").lower(), opt.get("num", "")]:
+                    return opt
+        except (KeyboardInterrupt, EOFError):
+            return None
+        return None
+
+    selected = default_idx
+    n = len(options)
+
+    console.print(f"\n[bold cyan]❯ {title}[/bold cyan] [dim](↑/↓ ile gezin, Enter ile seç, Esc ile iptal)[/dim]\n")
+
+    def format_line(idx: int) -> str:
+        opt = options[idx]
+        is_cur = (idx == selected)
+        is_active = (opt.get("id") == current_id)
+        active_tag = " \033[32m[AKTİF]\033[0m" if is_active else ""
+        num_str = f"[{idx+1}] "
+        label = opt.get("label") or opt.get("name") or opt.get("id")
+        desc = opt.get("desc", "")
+        desc_str = f" \033[90m- {desc}\033[0m" if desc else ""
+        badge = opt.get("params") or opt.get("badge") or ""
+        badge_str = f" \033[33m({badge})\033[0m" if badge else ""
+
+        if is_cur:
+            return f"\033[1;36m  ❯ {num_str}{label}{active_tag}{badge_str}\033[0m{desc_str}"
+        else:
+            return f"\033[37m    {num_str}{label}{active_tag}{badge_str}\033[0m{desc_str}"
+
+    # Hide cursor
+    sys.stdout.write("\033[?25l")
+    sys.stdout.flush()
+
+    try:
+        for i in range(n):
+            sys.stdout.write(format_line(i) + "\n")
+        sys.stdout.flush()
+
+        while True:
+            key = read_terminal_key()
+            if key == "up":
+                selected = (selected - 1) % n
+            elif key == "down":
+                selected = (selected + 1) % n
+            elif key == "home":
+                selected = 0
+            elif key == "end":
+                selected = n - 1
+            elif key == "enter":
+                sys.stdout.write(f"\033[{n}A")
+                for i in range(n):
+                    sys.stdout.write("\r\033[2K")
+                    if i == selected:
+                        chosen_label = options[i].get("label") or options[i].get("name") or options[i].get("id")
+                        sys.stdout.write(f"\033[1;32m  ✔ {chosen_label}\033[0m\n")
+                    else:
+                        sys.stdout.write("\n")
+                sys.stdout.flush()
+                return options[selected]
+            elif key in ("escape", "interrupt", "q"):
+                sys.stdout.write(f"\033[{n}A")
+                for i in range(n):
+                    sys.stdout.write("\r\033[2K\n")
+                sys.stdout.write(f"\033[{n}A")
+                sys.stdout.flush()
+                console.print("[dim]İşlem iptal edildi.[/dim]\n")
+                return None
+            elif key.isdigit():
+                val = int(key) - 1
+                if 0 <= val < n:
+                    selected = val
+                    sys.stdout.write(f"\033[{n}A")
+                    for i in range(n):
+                        sys.stdout.write("\r\033[2K")
+                        if i == selected:
+                            chosen_label = options[i].get("label") or options[i].get("name") or options[i].get("id")
+                            sys.stdout.write(f"\033[1;32m  ✔ {chosen_label}\033[0m\n")
+                        else:
+                            sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return options[selected]
+
+            # Redraw lines
+            sys.stdout.write(f"\033[{n}A")
+            for i in range(n):
+                sys.stdout.write("\r\033[2K" + format_line(i) + "\n")
+            sys.stdout.flush()
+
+    except Exception:
+        return None
+    finally:
+        sys.stdout.write("\033[?25h")
+        sys.stdout.flush()
+
 def print_skills():
     skills = load_skills()
     table = Table(title=f"[bold blue]Symlinked Skills ({len(skills)} loaded from Obsidian)[/bold blue]", box=ROUNDED, border_style="blue")

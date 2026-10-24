@@ -3,6 +3,8 @@ import sys
 import time
 import re
 import shutil
+import subprocess
+import shlex
 import threading
 from pathlib import Path
 from typing import Optional, Callable, List, Tuple, Dict, Any
@@ -11,6 +13,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.markdown import Markdown
 from rich.text import Text
+from rich.syntax import Syntax
 from rich.box import ROUNDED
 from rich.live import Live
 from prompt_toolkit import PromptSession
@@ -44,6 +47,7 @@ SLASH_COMMAND_DEFS = {
     "/models": "List verified elite coding models table",
     "/thought": "View full reasoning / chain-of-thought of the latest response",
     "/export": "Export session to Markdown report or PR template (/export, /export pr)",
+    "/git": "Execute Git commands directly in workspace (/git status, diff, commit, log)",
     "/skills": "List all symlinked Obsidian agent skills",
     "/rules": "View active persistent rules from Obsidian AI-Brain",
     "/sessions": "List saved conversation sessions",
@@ -75,6 +79,7 @@ SLASH_ALIASES = {
     "/session": "/sessions",
     "/res": "/resume",
     "/exp": "/export",
+    "/g": "/git",
     "/hi": "/history",
     "/hist": "/history",
     "/cl": "/clear",
@@ -280,6 +285,7 @@ def print_help():
     table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
     table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
     table.add_row("/export [pr]", "/exp", "Export session to Markdown report or PR template")
+    table.add_row("/git [cmd]", "/g", "Direct Git integration (/git status, diff, commit, log)")
     table.add_row("/skills", "/sk", "List all symlinked Obsidian agent skills")
     table.add_row("/rules", "/ru", "View active persistent rules from Obsidian AI-Brain")
     table.add_row("/sessions", "/ses", "List saved conversation sessions")
@@ -371,6 +377,118 @@ def print_export(agent, mode: str = "md"):
         console.print(f"[dim]Tip: You can open the file directly in Obsidian or VS Code: [cyan]{out_path.name}[/cyan][/dim]\n")
     except Exception as e:
         console.print(f"[bold red]Failed to export session:[/bold red] {e}\n")
+
+def run_git_command(workspace: str, arg_str: str):
+    # Check git presence and work-tree status
+    try:
+        check = subprocess.run(["git", "-C", workspace, "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True)
+        if check.returncode != 0:
+            console.print(f"[yellow]Current workspace is not a Git repository:[/yellow] [dim]{workspace}[/dim]\n")
+            return
+    except Exception as e:
+        console.print(f"[bold red]Git is not available in PATH:[/bold red] {e}\n")
+        return
+
+    raw_args = arg_str.strip()
+    if not raw_args:
+        raw_args = "status"
+
+    try:
+        args = shlex.split(raw_args, posix=False)
+    except Exception:
+        args = raw_args.split()
+
+    subcmd = args[0].lower() if args else "status"
+
+    if subcmd in ["status", "st"]:
+        res = subprocess.run(["git", "-C", workspace, "status", "--short", "--branch"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        lines = res.stdout.strip().splitlines()
+        if not lines or (len(lines) == 1 and not lines[0].startswith("##")):
+            console.print("[green]✔ Working tree clean (nothing to commit)[/green]\n")
+            return
+
+        branch_title = lines[0].replace("##", "").strip() if lines and lines[0].startswith("##") else "status"
+        file_lines = lines[1:] if lines and lines[0].startswith("##") else lines
+
+        if not file_lines:
+            console.print(f"[green]✔ Branch {branch_title}: Working tree clean (nothing to commit)[/green]\n")
+            return
+
+        table = Table(title=f"[bold green]Git Status ({branch_title})[/bold green]", box=ROUNDED, border_style="green")
+        table.add_column("Status", width=12, justify="center")
+        table.add_column("File Path", style="white")
+
+        for line in file_lines:
+            if not line.strip():
+                continue
+            code = line[:2]
+            path = line[3:].strip()
+            if code == "??":
+                table.add_row("[cyan]Untracked[/cyan]", path)
+            elif "M" in code:
+                if code[0] == "M":
+                    table.add_row("[bold green]Staged[/bold green]", path)
+                else:
+                    table.add_row("[yellow]Modified[/yellow]", path)
+            elif "A" in code:
+                table.add_row("[bold green]Added[/bold green]", path)
+            elif "D" in code:
+                table.add_row("[bold red]Deleted[/bold red]", path)
+            elif "R" in code:
+                table.add_row("[magenta]Renamed[/magenta]", path)
+            else:
+                table.add_row(f"[dim]{code}[/dim]", path)
+
+        console.print(table)
+        console.print()
+        return
+
+    elif subcmd in ["diff", "df"]:
+        cmd = ["git", "-C", workspace, "diff"] + args[1:]
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if not res.stdout.strip():
+            console.print("[dim]No diff changes to show (working tree matches HEAD).[/dim]\n")
+            return
+        syntax = Syntax(res.stdout, "diff", theme="monokai", line_numbers=False)
+        console.print(syntax)
+        console.print()
+        return
+
+    elif subcmd in ["log", "lg"]:
+        cmd = ["git", "-C", workspace, "log", "-n", "8", "--pretty=format:%h|%ad|%s|%an", "--date=short"]
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        lines = res.stdout.strip().splitlines()
+        if not lines:
+            console.print("[dim]No commits found in repository.[/dim]\n")
+            return
+
+        table = Table(title="[bold cyan]Recent Git Commits[/bold cyan]", box=ROUNDED, border_style="cyan")
+        table.add_column("Commit", style="bold yellow", width=9)
+        table.add_column("Date", style="magenta", width=12)
+        table.add_column("Message", style="white")
+        table.add_column("Author", style="dim", width=16)
+
+        for l in lines:
+            parts = l.split("|", 3)
+            if len(parts) == 4:
+                table.add_row(parts[0], parts[1], parts[2][:75], parts[3])
+
+        console.print(table)
+        console.print()
+        return
+
+    else:
+        cmd = ["git", "-C", workspace] + args
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if res.stdout:
+                console.print(res.stdout.strip())
+            if res.stderr:
+                err_style = "dim" if res.returncode == 0 else "bold red"
+                console.print(f"[{err_style}]{res.stderr.strip()}[/{err_style}]")
+            console.print()
+        except Exception as e:
+            console.print(f"[bold red]Git execution error:[/bold red] {e}\n")
 
 def print_models(current_model: str):
     table = Table(title="[bold green]Verified Elite Models (Strictly No 'Tırt' Models)[/bold green]", box=ROUNDED, border_style="green")

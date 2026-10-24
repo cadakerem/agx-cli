@@ -22,6 +22,7 @@ from ui import (
     print_history,
     print_thought,
     print_export,
+    run_git_command,
     create_prompt_session,
     UIStreamHandler,
     SLASH_COMMANDS,
@@ -130,6 +131,8 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/export":
         mode = "pr" if arg.lower() in ["pr", "pull-request", "pull"] else "md"
         print_export(agent, mode=mode)
+    elif cmd == "/git":
+        run_git_command(agent.workspace, arg)
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":

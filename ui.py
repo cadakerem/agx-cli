@@ -74,6 +74,49 @@ SLASH_ALIASES = {
     "/h": "/help",
 }
 
+AVAILABLE_MODELS = [
+    {
+        "num": "1",
+        "id": "auto",
+        "name": "auto (Smart Dynamic Intent Router)",
+        "provider": "HYBRID",
+        "params": "550B & 120B",
+        "desc": "Smart Router: Nvidia 550B for coding/tools, Groq 120B for fast chat"
+    },
+    {
+        "num": "2",
+        "id": "openai/gpt-oss-120b",
+        "name": "Groq LPU (gpt-oss-120b)",
+        "provider": "GROQ",
+        "params": "120B",
+        "desc": "Ultra-Fast LPU (250+ tok/s) • Heavy Reasoning & Coding, Deep Logic"
+    },
+    {
+        "num": "3",
+        "id": "nvidia/nemotron-3-ultra-550b-a55b",
+        "name": "Nvidia NIM (nemotron-550b)",
+        "provider": "NVIDIA",
+        "params": "550B",
+        "desc": "Heavy Reasoning & Architecture, Deep Thinking (Nvidia Cloud)"
+    },
+    {
+        "num": "4",
+        "id": "qwen/qwen3.8-27b",
+        "name": "Groq LPU (qwen-27b)",
+        "provider": "GROQ",
+        "params": "27B",
+        "desc": "Instant (300+ tok/s) • Code Synthesis & Direct Refactoring"
+    },
+    {
+        "num": "5",
+        "id": "nvidia/nemotron-3-nano-omni-30b-a30b",
+        "name": "Nvidia NIM (nemotron-30b)",
+        "provider": "NVIDIA",
+        "params": "30B",
+        "desc": "Very Fast • Chain-of-Thought & Lightweight Logic"
+    }
+]
+
 class SlashCompleter(Completer):
     """
     Activates when user types '/'.
@@ -89,16 +132,9 @@ class SlashCompleter(Completer):
         if text.lower().startswith("/model ") or text.lower().startswith("/mo "):
             parts = text.split(maxsplit=1)
             arg = parts[1] if len(parts) > 1 else ""
-            model_candidates = [
-                ("auto", "Smart dynamic router (Nvidia 550B & Groq 120B)"),
-                ("openai/gpt-oss-120b", "Groq LPU 120B (Ultra-fast reasoning)"),
-                ("nvidia/nemotron-3-ultra-550b-a55b", "Nvidia NIM 550B (Heavy coding & reasoning)"),
-                ("qwen/qwen3.8-27b", "Groq LPU 27B (Instant refactor & synthesis)"),
-                ("nvidia/nemotron-3-nano-omni-30b-a30b", "Nvidia NIM 30B (Lightweight logic)"),
-            ]
-            for m_id, desc in model_candidates:
-                if m_id.lower().startswith(arg.lower()):
-                    yield Completion(m_id, start_position=-len(arg), display=m_id, display_meta=desc)
+            for m in AVAILABLE_MODELS:
+                if m["id"].lower().startswith(arg.lower()) or m["num"] == arg or arg.lower() in m["name"].lower():
+                    yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
             return
 
         # Slash command completion
@@ -194,7 +230,29 @@ def print_models(current_model: str):
             f"{m['speed']} • {', '.join(m['features'][:2])}"
         )
     console.print(table)
-    console.print("[dim]Tip: Use '/model auto' for task-based routing, or '/model <id>' to pin a model.[/dim]")
+    console.print("[dim]Tip: Use '/model <# or id>' to switch model, or '/model' for interactive selection.[/dim]")
+
+def print_model_picker(current_model: str):
+    table = Table(title="[bold green]Select Active AI Model[/bold green]", box=ROUNDED, border_style="green")
+    table.add_column("#", width=3, justify="center", style="bold yellow")
+    table.add_column("Status", width=8, justify="center")
+    table.add_column("Model ID / Target", style="bold cyan")
+    table.add_column("Provider", style="magenta")
+    table.add_column("Params", style="yellow")
+    table.add_column("Description", style="white")
+
+    for m in AVAILABLE_MODELS:
+        is_active = (current_model == m["id"])
+        status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
+        table.add_row(
+            m["num"],
+            status,
+            m["id"],
+            m["provider"],
+            m["params"],
+            m["desc"]
+        )
+    console.print(table)
 
 def print_skills():
     skills = load_skills()

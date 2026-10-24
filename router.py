@@ -85,6 +85,8 @@ class LLMRouter:
                 on_route_selected(primary_model, route_reason)
         else:
             primary_model = self.current_model
+            if on_route_selected:
+                on_route_selected(primary_model, f"Manual Pin ({primary_model})")
 
         candidate_models = [primary_model]
         for m in VERIFIED_CODING_MODELS:

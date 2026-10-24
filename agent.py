@@ -46,12 +46,10 @@ class Agent:
         self.reset_session()
 
     def get_model_display_name(self) -> str:
-        model_id = self.last_resolved_model
-        if not model_id:
-            if self.router.current_model != "auto":
-                model_id = self.router.current_model
-            else:
-                model_id = "openai/gpt-oss-120b"
+        if self.router.current_model != "auto":
+            model_id = self.router.current_model
+        else:
+            model_id = self.last_resolved_model or "openai/gpt-oss-120b"
 
         model_lower = model_id.lower()
         if "550b" in model_lower or "nemotron-3-ultra" in model_lower:
@@ -70,11 +68,10 @@ class Agent:
             return f"Groq ({short})"
 
     def get_quota_display(self) -> str:
-        active_model = self.last_resolved_model
-        if not active_model:
+        if self.router.current_model != "auto":
             active_model = self.router.current_model
-        if active_model == "auto":
-            active_model = "openai/gpt-oss-120b"
+        else:
+            active_model = self.last_resolved_model or "openai/gpt-oss-120b"
 
         provider = self.router.get_provider_for_model(active_model)
         if provider == "nvidia":

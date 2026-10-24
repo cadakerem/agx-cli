@@ -13,6 +13,7 @@ from ui import (
     print_banner,
     print_help,
     print_models,
+    print_model_picker,
     print_skills,
     print_rules,
     print_sessions,
@@ -21,6 +22,7 @@ from ui import (
     UIStreamHandler,
     SLASH_COMMANDS,
     SLASH_ALIASES,
+    AVAILABLE_MODELS,
     console
 )
 
@@ -50,6 +52,36 @@ def make_toolbar(agent: Agent):
             return ""
     return toolbar
 
+def resolve_model_argument(arg: str) -> str:
+    arg_clean = arg.strip().lower()
+    if not arg_clean:
+        return "auto"
+
+    # Match by number [1-5]
+    for m in AVAILABLE_MODELS:
+        if m["num"] == arg_clean:
+            return m["id"]
+
+    if arg_clean in ["auto", "smart", "hybrid"]:
+        return "auto"
+    if any(k in arg_clean for k in ["550b", "ultra", "nemotron-3-ultra", "nemo-550b", "nemotron-550b"]):
+        return "nvidia/nemotron-3-ultra-550b-a55b"
+    if any(k in arg_clean for k in ["120b", "gpt-oss", "gpt-oss-120b", "groq-120b", "gpt"]):
+        return "openai/gpt-oss-120b"
+    if any(k in arg_clean for k in ["qwen", "27b", "qwen3.8", "qwen-27b"]):
+        return "qwen/qwen3.8-27b"
+    if any(k in arg_clean for k in ["30b", "nano", "nano-omni", "nemotron-3-nano"]):
+        return "nvidia/nemotron-3-nano-omni-30b-a30b"
+
+    # Match by prefix in IDs or names
+    for m in AVAILABLE_MODELS:
+        if m["id"].lower().startswith(arg_clean):
+            return m["id"]
+        if arg_clean in m["name"].lower():
+            return m["id"]
+
+    return arg.strip()
+
 def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     """Returns True if the command handled was /exit or /quit."""
     cmd_parts = cmd_str.split(maxsplit=1)
@@ -76,22 +108,25 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         print_models(agent.router.current_model)
     elif cmd == "/model":
         if not arg:
-            console.print(f"[yellow]Current routing mode:[/yellow] {agent.router.current_model}")
-        else:
-            model_arg = arg
-            arg_lower = arg.lower()
-            if "550b" in arg_lower or "nemotron-3-ultra" in arg_lower:
-                model_arg = "nvidia/nemotron-3-ultra-550b-a55b"
-            elif "120b" in arg_lower or "gpt" in arg_lower:
-                model_arg = "openai/gpt-oss-120b"
-            elif "qwen" in arg_lower or "27b" in arg_lower:
-                model_arg = "qwen/qwen3.8-27b"
-            elif "30b" in arg_lower or "nano" in arg_lower:
-                model_arg = "nvidia/nemotron-3-nano-omni-30b-a30b"
+            print_model_picker(agent.router.current_model)
+            try:
+                choice = input("Select model [1-5, name, or Enter to cancel]: ").strip()
+            except (KeyboardInterrupt, EOFError):
+                console.print("\n[dim]Model change cancelled.[/dim]\n")
+                return False
 
-            agent.router.set_model(model_arg)
-            agent.last_resolved_model = model_arg if model_arg != "auto" else None
-            console.print(f"[green]Active model set to:[/green] {model_arg}")
+            if not choice:
+                console.print(f"[dim]Keeping active model:[/dim] [bold cyan]{agent.router.current_model}[/bold cyan]\n")
+                return False
+
+            model_arg = resolve_model_argument(choice)
+        else:
+            model_arg = resolve_model_argument(arg)
+
+        agent.router.set_model(model_arg)
+        agent.last_resolved_model = model_arg if model_arg != "auto" else None
+        display_name = agent.get_model_display_name()
+        console.print(f"[bold green]✔ Active model set to:[/bold green] [bold cyan]{model_arg}[/bold cyan] [dim]({display_name})[/dim]\n")
     elif cmd == "/skills":
         print_skills()
     elif cmd == "/rules":

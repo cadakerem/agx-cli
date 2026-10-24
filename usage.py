@@ -10,7 +10,7 @@ from rich.text import Text
 from rich.box import ROUNDED
 
 USAGE_FILE = Path.home() / ".agx" / "usage.json"
-console = Console()
+console = Console(legacy_windows=False)
 
 class UsageTracker:
     def __init__(self):
@@ -21,22 +21,18 @@ class UsageTracker:
         return datetime.now().strftime("%Y-%m-%d")
 
     def _load(self) -> Dict[str, Any]:
-        if self.file_path.exists():
-            try:
-                with open(self.file_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if data.get("date") == self._today_str():
-                        return data
-            except Exception:
-                pass
-        
-        return {
+        default_data = {
             "date": self._today_str(),
             "total_requests": 0,
             "total_tokens": 0,
             "providers": {
                 "nvidia": {"requests": 0, "tokens": 0},
                 "groq": {"requests": 0, "tokens": 0}
+            },
+            "nvidia_credits": {
+                "initial_credits": 1000,
+                "used_credits": 0,
+                "remaining_credits": 1000
             },
             "groq_rate_limits": {
                 "remaining_requests": 1000,
@@ -48,6 +44,36 @@ class UsageTracker:
                 "last_updated": 0
             }
         }
+
+        if self.file_path.exists():
+            try:
+                with open(self.file_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    
+                    # Ensure nvidia_credits structure exists
+                    if "nvidia_credits" not in data:
+                        used = data.get("providers", {}).get("nvidia", {}).get("requests", 0)
+                        data["nvidia_credits"] = {
+                            "initial_credits": 1000,
+                            "used_credits": used,
+                            "remaining_credits": max(0, 1000 - used)
+                        }
+
+                    # If today, keep daily stats; if new day, reset daily request counters but keep total nvidia used credits
+                    if data.get("date") == self._today_str():
+                        return data
+                    else:
+                        used_nvidia = data.get("nvidia_credits", {}).get("used_credits", 0)
+                        default_data["nvidia_credits"] = {
+                            "initial_credits": 1000,
+                            "used_credits": used_nvidia,
+                            "remaining_credits": max(0, 1000 - used_nvidia)
+                        }
+                        return default_data
+            except Exception:
+                pass
+
+        return default_data
 
     def _save(self):
         try:
@@ -64,6 +90,18 @@ class UsageTracker:
             self.data["providers"][provider] = {"requests": 0, "tokens": 0}
         self.data["providers"][provider]["requests"] += 1
         self.data["providers"][provider]["tokens"] += tokens
+
+        if provider == "nvidia":
+            if "nvidia_credits" not in self.data:
+                self.data["nvidia_credits"] = {
+                    "initial_credits": 1000,
+                    "used_credits": 0,
+                    "remaining_credits": 1000
+                }
+            self.data["nvidia_credits"]["used_credits"] += 1
+            init_c = self.data["nvidia_credits"].get("initial_credits", 1000)
+            self.data["nvidia_credits"]["remaining_credits"] = max(0, init_c - self.data["nvidia_credits"]["used_credits"])
+
         self._save()
 
     def update_groq_headers(self, headers: Dict[str, str]):
@@ -93,6 +131,39 @@ class UsageTracker:
             pass
 
     def render_usage_panel(self):
+        # 1. Nvidia NIM Panel
+        nvc = self.data.get("nvidia_credits", {})
+        rem_c = nvc.get("remaining_credits", 1000)
+        lim_c = nvc.get("initial_credits", 1000)
+        used_c = nvc.get("used_credits", 0)
+        c_percent = (rem_c / lim_c * 100) if lim_c > 0 else 100
+
+        bar_len = 20
+        c_filled = max(0, min(bar_len, int(c_percent / 100 * bar_len)))
+        c_style = "green" if c_percent > 30 else "red"
+        c_bar = Text(f"[{'=' * c_filled}{'-' * (bar_len - c_filled)}]", style=c_style)
+
+        nv_table = Table(title="[bold green]Nvidia NIM Cloud Quota & Evaluation Credits[/bold green]", box=ROUNDED, border_style="green")
+        nv_table.add_column("Resource", style="bold white")
+        nv_table.add_column("Remaining / Total", justify="right")
+        nv_table.add_column("Capacity", width=25)
+        nv_table.add_column("Policy / Tier", style="dim", justify="right")
+
+        nv_table.add_row(
+            "Evaluation Credits",
+            f"{rem_c:,} / {lim_c:,}",
+            c_bar,
+            "Free Developer Tier (1,000 Credits)"
+        )
+        nv_table.add_row(
+            "Requests Used",
+            f"{used_c:,} calls",
+            Text("[Nvidia API Key Account]", style="dim"),
+            "1 Credit per API call"
+        )
+        console.print(nv_table)
+
+        # 2. Groq Cloud Panel
         grl = self.data.get("groq_rate_limits", {})
         rem_tok = grl.get("remaining_tokens", 8000)
         lim_tok = grl.get("limit_tokens", 8000)
@@ -104,8 +175,6 @@ class UsageTracker:
         tok_percent = (rem_tok / lim_tok * 100) if lim_tok > 0 else 100
         req_percent = (rem_req / lim_req * 100) if lim_req > 0 else 100
 
-        # Safe ASCII progress bar via Rich Text (No Markup parsing errors)
-        bar_len = 20
         tok_filled = max(0, min(bar_len, int(tok_percent / 100 * bar_len)))
         req_filled = max(0, min(bar_len, int(req_percent / 100 * bar_len)))
 
@@ -115,7 +184,7 @@ class UsageTracker:
         tok_bar = Text(f"[{'=' * tok_filled}{'-' * (bar_len - tok_filled)}]", style=tok_style)
         req_bar = Text(f"[{'=' * req_filled}{'-' * (bar_len - req_filled)}]", style=req_style)
 
-        table = Table(title="[bold cyan]Groq Cloud Live Quota & Rate Limits[/bold cyan]", box=ROUNDED, border_style="cyan")
+        table = Table(title="[bold cyan]Groq Cloud Live Quota & Rate Limits (HTTP Headers)[/bold cyan]", box=ROUNDED, border_style="cyan")
         table.add_column("Resource", style="bold white")
         table.add_column("Remaining / Limit", justify="right")
         table.add_column("Capacity", width=25)
@@ -135,7 +204,8 @@ class UsageTracker:
         )
         console.print(table)
 
-        act_table = Table(title=f"[bold green]Today's Activity ({self.data['date']})[/bold green]", box=ROUNDED, border_style="green")
+        # 3. Today's Activity Panel
+        act_table = Table(title=f"[bold yellow]Today's Activity ({self.data['date']})[/bold yellow]", box=ROUNDED, border_style="yellow")
         act_table.add_column("Provider", style="bold magenta")
         act_table.add_column("Requests Today", justify="right")
         act_table.add_column("Tokens Processed", justify="right")

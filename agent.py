@@ -63,11 +63,21 @@ class Agent:
             return f"Groq ({short})"
 
     def get_quota_display(self) -> str:
-        grl = TRACKER.data.get("groq_rate_limits", {})
-        rem_req = grl.get("remaining_requests")
-        if rem_req is not None:
+        active_model = self.last_resolved_model
+        if not active_model:
+            active_model = self.router.current_model
+        if active_model == "auto":
+            active_model = "openai/gpt-oss-120b"
+
+        provider = self.router.get_provider_for_model(active_model)
+        if provider == "nvidia":
+            nvc = TRACKER.data.get("nvidia_credits", {})
+            rem = nvc.get("remaining_credits", 1000)
+            return f"{rem} cred"
+        else:
+            grl = TRACKER.data.get("groq_rate_limits", {})
+            rem_req = grl.get("remaining_requests", 1000)
             return f"{rem_req} req"
-        return "1000 req"
 
     def build_system_prompt(self) -> str:
         rules = get_system_rules()

@@ -50,13 +50,14 @@ class TestUsageQuotaBars(unittest.TestCase):
             self.tracker.render_usage_panel()
 
         output = strip_ansi(buf.getvalue())
-        self.assertIn("GROQ LPU (GPT-OSS & QWEN) MODELS", output)
-        self.assertIn("NVIDIA NIM MODELS", output)
-        self.assertNotIn("GEMINI MODELS", output)
+        self.assertIn("AGX Cloud Quota & Rate Limits", output)
+        self.assertIn("GROQ LPU CLOUD", output)
+        self.assertIn("NVIDIA NIM CLOUD", output)
+        self.assertNotIn("GOOGLE GEMINI CLOUD", output)
         self.assertIn("Daily Request Limit Remaining", output)
         self.assertIn("Tokens Per Minute (TPM) Limit Remaining", output)
         self.assertIn("Evaluation Credits Remaining", output)
-        self.assertIn("TODAY'S USAGE SUMMARY", output)
+        self.assertIn("Today's Activity", output)
 
     def test_render_usage_panel_dynamic_gemini(self):
         """Verify that Gemini models appear dynamically when GEMINI_API_KEY is configured."""
@@ -68,7 +69,7 @@ class TestUsageQuotaBars(unittest.TestCase):
             self.tracker.render_usage_panel()
 
         output = strip_ansi(buf.getvalue())
-        self.assertIn("GEMINI MODELS", output)
+        self.assertIn("GOOGLE GEMINI CLOUD", output)
         self.assertIn("Daily Request Limit Remaining (RPD)", output)
 
     def test_record_usage_and_credits(self):

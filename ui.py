@@ -550,14 +550,14 @@ def print_keys_status(workspace: Optional[str] = None):
 
     console.print(table)
     console.print("[dim]Resolution Priority: Environment -> Workspace .env -> AGX Repo .env -> ~/.agx/keys.json -> ~/.agx/.env -> llm-proxy-cli[/dim]")
-    console.print("[dim]Tip: Use '/key <provider> <key>' to save credentials directly to ~/.agx/keys.json[/dim]\n")
+    console.print("[dim]Tip: Use '/usage' to check live quotas for active keys, or '/key <provider> <key>' to update credentials.[/dim]\n")
 
 def print_tasks_status():
     from tasks import TASK_MANAGER
     tasks = TASK_MANAGER.list_tasks()
     if not tasks:
         console.print("[dim]No background tasks have been spawned in this session.[/dim]")
-        console.print("[dim]Tip: Use run_command with background=True or 'run_command ...' to launch background tasks.[/dim]\n")
+        console.print("[dim]Tip: Use '/kill <task_id>' to terminate a task, or '/tasks' to refresh status.[/dim]\n")
         return
 
     table = Table(title="[bold cyan]AGX Background & Daemon Tasks[/bold cyan]", box=ROUNDED, border_style="cyan")
@@ -612,7 +612,7 @@ def print_models(current_model: str):
             f"{m['speed']} • {', '.join(m['features'][:2])}"
         )
     console.print(table)
-    console.print("[dim]Tip: Use '/model <# or id>' to switch model, or '/model' for interactive selection.[/dim]")
+    console.print("[dim]Tip: Use '/model' to switch active model, '/usage' to check live quotas, or '/keys' for API credentials.[/dim]")
 
 def print_model_picker(current_model: str):
     table = Table(title="[bold green]Select Active AI Model[/bold green]", box=ROUNDED, border_style="green")

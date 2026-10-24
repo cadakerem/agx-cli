@@ -5,10 +5,11 @@ import time
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, List
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
+from rich.panel import Panel
 from rich.box import ROUNDED
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -168,7 +169,7 @@ class UsageTracker:
         except Exception:
             pass
 
-    def _render_quota_bar(self, label: str, percent: float, refresh_text: str, bar_len: int = 50):
+    def _format_quota_block(self, label: str, percent: float, refresh_text: str, bar_len: int = 44) -> List[str]:
         percent = max(0.0, min(100.0, float(percent)))
         filled_len = int(round((percent / 100.0) * bar_len))
         empty_len = bar_len - filled_len
@@ -184,21 +185,26 @@ class UsageTracker:
         filled_str = "█" * filled_len
         empty_str = "░" * empty_len
 
-        console.print(f"  {label}")
-        console.print(f"    [[{color}]{filled_str}[/{color}][dim]{empty_str}[/dim]] [{color}]{percent:.2f}%[/{color}]")
-        console.print(f"    [dim]{refresh_text}[/dim]\n")
+        return [
+            f"  {label}",
+            f"    [[{color}]{filled_str}[/{color}][dim]{empty_str}[/dim]] [{color}]{percent:.2f}%[/{color}]",
+            f"    [dim]{refresh_text}[/dim]"
+        ]
+
+    def _render_quota_bar(self, label: str, percent: float, refresh_text: str, bar_len: int = 50):
+        lines = self._format_quota_block(label, percent, refresh_text, bar_len)
+        console.print("\n".join(lines) + "\n")
 
     def render_usage_panel(self):
         cols = shutil.get_terminal_size().columns
-        bar_len = min(50, max(20, cols - 18))
+        bar_len = min(44, max(20, cols - 26))
         keys = get_configured_keys()
 
-        console.print()
+        body: List[str] = []
 
         # 1. GROQ LPU (GPT-OSS & QWEN) MODELS (Shown if Groq key exists or fallback)
         if keys.get("GROQ_API_KEY") or not any(k in keys and keys[k] for k in ["NVIDIA_API_KEY", "GEMINI_API_KEY"]):
-            console.print("[bold white]GROQ LPU (GPT-OSS & QWEN) MODELS[/bold white]")
-            console.print("  [dim]Models within this group: GPT-OSS 120B, Qwen 27B, Llama 3.3 70B, Whisper[/dim]\n")
+            body.append("⚡ [bold cyan]GROQ LPU CLOUD[/bold cyan] [dim](gpt-oss-120b, qwen-27b, llama-3.3-70b, whisper)[/dim]\n")
 
             grl = self.data.get("groq_rate_limits", {})
             rem_req = grl.get("remaining_requests", 1000)
@@ -214,46 +220,40 @@ class UsageTracker:
             req_refresh = f"Refreshes in {rst_req} • {rem_req:,} / {lim_req:,} requests remaining" if rem_req < lim_req else f"Refreshes in {rst_req} • Quota available"
             tok_refresh = f"Refreshes in {rst_tok} • {rem_tok:,} / {lim_tok:,} TPM" if rem_tok < lim_tok else f"Refreshes in {rst_tok} • Quota available"
 
-            self._render_quota_bar(
-                "Daily Request Limit Remaining",
-                req_pct,
-                req_refresh,
-                bar_len
-            )
-            self._render_quota_bar(
-                "Tokens Per Minute (TPM) Limit Remaining",
-                tok_pct,
-                tok_refresh,
-                bar_len
-            )
+            body.extend(self._format_quota_block("Daily Request Limit Remaining", req_pct, req_refresh, bar_len))
+            body.append("")
+            body.extend(self._format_quota_block("Tokens Per Minute (TPM) Limit Remaining", tok_pct, tok_refresh, bar_len))
 
         # 2. NVIDIA NIM MODELS (Shown if Nvidia key exists)
         if keys.get("NVIDIA_API_KEY"):
-            console.print("[bold white]NVIDIA NIM MODELS[/bold white]")
-            console.print("  [dim]Models within this group: Nemotron 550B, Nemotron 30B, DeepSeek-R1[/dim]\n")
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("🟢 [bold green]NVIDIA NIM CLOUD[/bold green] [dim](nemotron-550b, nemotron-30b, deepseek-r1)[/dim]\n")
 
             nvc = self.data.get("nvidia_credits", {})
             rem_c = nvc.get("remaining_credits", 1000)
             lim_c = nvc.get("initial_credits", 1000)
             c_pct = (rem_c / lim_c * 100.0) if lim_c > 0 else 100.0
 
-            self._render_quota_bar(
+            body.extend(self._format_quota_block(
                 "Evaluation Credits Remaining",
                 c_pct,
-                f"Refreshes with API key • {rem_c:,} / {lim_c:,} Credits remaining (1 Credit / call)",
+                f"Refreshes with API key • {rem_c:,} / {lim_c:,} Credits (1 Credit/call)",
                 bar_len
-            )
-            self._render_quota_bar(
+            ))
+            body.append("")
+            body.extend(self._format_quota_block(
                 "Rate Limit (Requests Per Minute) Remaining",
                 100.0,
                 "Refreshes in 1m • 40 RPM Developer Tier • Quota available",
                 bar_len
-            )
+            ))
 
         # 3. GEMINI MODELS (Only shown if user has configured GEMINI_API_KEY)
         if keys.get("GEMINI_API_KEY"):
-            console.print("[bold white]GEMINI MODELS[/bold white]")
-            console.print("  [dim]Models within this group: Gemini 2.5 Flash, Gemini 2.5 Pro[/dim]\n")
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("🔵 [bold blue]GOOGLE GEMINI CLOUD[/bold blue] [dim](gemini-2.5-flash, gemini-2.5-pro)[/dim]\n")
 
             gem_stats = self.data.get("providers", {}).get("gemini", {})
             gem_used = gem_stats.get("requests", 0)
@@ -261,51 +261,68 @@ class UsageTracker:
             gem_rem = max(0, gem_limit - gem_used)
             gem_pct = (gem_rem / gem_limit * 100.0) if gem_limit > 0 else 100.0
 
-            self._render_quota_bar(
+            body.extend(self._format_quota_block(
                 "Daily Request Limit Remaining (RPD)",
                 gem_pct,
                 f"Refreshes in 24h • {gem_rem:,} / {gem_limit:,} RPD • Quota available",
                 bar_len
-            )
-            self._render_quota_bar(
+            ))
+            body.append("")
+            body.extend(self._format_quota_block(
                 "Rate Limit Window Remaining (RPM)",
                 100.0,
                 "Refreshes in 1m • 15 RPM Free Tier • Quota available",
                 bar_len
-            )
+            ))
 
         # 4. CLAUDE AND OPENAI MODELS (Only shown if user has configured ANTHROPIC_API_KEY or OPENAI_API_KEY)
         if keys.get("ANTHROPIC_API_KEY") or keys.get("OPENAI_API_KEY"):
-            console.print("[bold white]CLAUDE AND OPENAI MODELS[/bold white]")
-            console.print("  [dim]Models within this group: Claude 3.7 Sonnet, GPT-4o[/dim]\n")
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("🟣 [bold magenta]CLAUDE & OPENAI CLOUD[/bold magenta] [dim](claude-3.7-sonnet, gpt-4o)[/dim]\n")
 
-            self._render_quota_bar(
+            body.extend(self._format_quota_block(
                 "Daily Request Limit Remaining",
                 100.0,
                 "Refreshes in 24h • Quota available",
                 bar_len
-            )
-            self._render_quota_bar(
+            ))
+            body.append("")
+            body.extend(self._format_quota_block(
                 "Tokens Per Minute (TPM) Limit Remaining",
                 100.0,
                 "Refreshes in 1m • Quota available",
                 bar_len
-            )
+            ))
 
-        # 4. Activity & Performance Summary
+        # Activity & Performance summary footer inside the dashboard
         total_reqs = self.data.get("total_requests", 0)
         total_toks = self.data.get("total_tokens", 0)
         providers_summary = ", ".join(f"{p.upper()}: {s.get('requests', 0)} req" for p, s in self.data.get("providers", {}).items())
+        date_str = self.data.get("date", "Today")
 
-        console.print(f"[bold yellow]TODAY'S USAGE SUMMARY ({self.data.get('date', 'Today')})[/bold yellow]")
-        console.print(f"  [dim]Total Requests: [bold white]{total_reqs:,}[/bold white] • Total Tokens: [bold white]{total_toks:,}[/bold white] ({providers_summary})[/dim]\n")
+        if body:
+            body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+        body.append(f"  [dim]📈 [bold yellow]Today's Activity:[/bold yellow] {total_reqs:,} calls • {total_toks:,} tok ({providers_summary})[/dim]")
 
         sm = self.session_metrics
         turns = sm.get("turns", 0)
         if turns > 0 and sm.get("ttft_samples") and sm.get("speed_samples"):
             avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])
             avg_speed = sum(sm["speed_samples"]) / len(sm["speed_samples"])
-            console.print("[bold cyan]LIVE SESSION PERFORMANCE[/bold cyan]")
-            console.print(f"  [dim]Session Turns: [bold white]{turns}[/bold white] • Avg TTFT: [bold cyan]{avg_ttft:.1f} ms[/bold cyan] • Speed: [bold cyan]{avg_speed:.1f} tok/s[/bold cyan][/dim]\n")
+            body.append(f"  [dim]⚡ [bold cyan]Live Session Performance:[/bold cyan] {turns} turns • Avg TTFT: {avg_ttft:.1f}ms • Speed: {avg_speed:.1f} tok/s[/dim]")
+
+        panel = Panel(
+            "\n".join(body),
+            title="[bold cyan]📊 AGX Cloud Quota & Rate Limits[/bold cyan]",
+            subtitle="[dim]Tip: Switch models with '/model' or inspect credentials with '/keys'[/dim]",
+            box=ROUNDED,
+            border_style="cyan",
+            expand=False,
+            padding=(1, 2)
+        )
+        console.print()
+        console.print(panel)
+        console.print()
 
 TRACKER = UsageTracker()

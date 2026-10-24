@@ -43,6 +43,7 @@ SLASH_COMMAND_DEFS = {
     "/model": "Switch or inspect active model (/model <id>)",
     "/models": "List verified elite coding models table",
     "/thought": "View full reasoning / chain-of-thought of the latest response",
+    "/export": "Export session to Markdown report or PR template (/export, /export pr)",
     "/skills": "List all symlinked Obsidian agent skills",
     "/rules": "View active persistent rules from Obsidian AI-Brain",
     "/sessions": "List saved conversation sessions",
@@ -73,6 +74,7 @@ SLASH_ALIASES = {
     "/ses": "/sessions",
     "/session": "/sessions",
     "/res": "/resume",
+    "/exp": "/export",
     "/hi": "/history",
     "/hist": "/history",
     "/cl": "/clear",
@@ -277,6 +279,7 @@ def print_help():
     table.add_row("/models", "/mods", "List verified elite coding models table")
     table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
     table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
+    table.add_row("/export [pr]", "/exp", "Export session to Markdown report or PR template")
     table.add_row("/skills", "/sk", "List all symlinked Obsidian agent skills")
     table.add_row("/rules", "/ru", "View active persistent rules from Obsidian AI-Brain")
     table.add_row("/sessions", "/ses", "List saved conversation sessions")
@@ -348,6 +351,26 @@ def print_thought(agent):
     )
     console.print(panel)
     console.print()
+
+def print_export(agent, mode: str = "md"):
+    try:
+        out_path, content = agent.export_session(mode=mode)
+        size_kb = len(content.encode("utf-8")) / 1024
+        mode_title = "GitHub PR Description" if mode.lower() == "pr" else "Technical Markdown Report"
+
+        table = Table(title=f"[bold cyan]📄 Session Exported ({mode_title})[/bold cyan]", box=ROUNDED, border_style="cyan")
+        table.add_column("Property", style="bold yellow", width=18)
+        table.add_column("Value", style="white")
+
+        table.add_row("Export Path", f"[link=file:///{out_path.as_posix()}]{out_path.as_posix()}[/link]")
+        table.add_row("File Size", f"{size_kb:.1f} KB")
+        table.add_row("Session ID", agent.session_id)
+        table.add_row("Mode", mode.upper())
+
+        console.print(table)
+        console.print(f"[dim]Tip: You can open the file directly in Obsidian or VS Code: [cyan]{out_path.name}[/cyan][/dim]\n")
+    except Exception as e:
+        console.print(f"[bold red]Failed to export session:[/bold red] {e}\n")
 
 def print_models(current_model: str):
     table = Table(title="[bold green]Verified Elite Models (Strictly No 'Tırt' Models)[/bold green]", box=ROUNDED, border_style="green")

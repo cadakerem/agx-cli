@@ -21,6 +21,7 @@ from ui import (
     print_sessions,
     print_history,
     print_thought,
+    print_export,
     create_prompt_session,
     UIStreamHandler,
     SLASH_COMMANDS,
@@ -126,6 +127,9 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             handler.finish_turn()
     elif cmd == "/thought":
         print_thought(agent)
+    elif cmd == "/export":
+        mode = "pr" if arg.lower() in ["pr", "pull-request", "pull"] else "md"
+        print_export(agent, mode=mode)
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":

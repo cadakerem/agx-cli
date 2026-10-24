@@ -15,6 +15,8 @@ from usage import TRACKER
 SESSIONS_DIR = Path.home() / ".agx" / "sessions"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 LATEST_SESSION_FILE = SESSIONS_DIR / "session_latest.jsonl"
+EXPORTS_DIR = Path.home() / ".agx" / "exports"
+EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 def scan_hafiza_projects(workspace: str) -> str:
     """
@@ -336,6 +338,150 @@ Active Workspace: {self.workspace}
                 pass
         sessions.sort(key=lambda s: s["mtime"], reverse=True)
         return sessions
+
+    def export_session(self, mode: str = "md") -> Tuple[Path, str]:
+        """
+        Exports the current session into a clean Markdown technical report or GitHub PR template.
+        mode can be 'md' (full technical log) or 'pr' (GitHub pull request description).
+        """
+        now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        is_pr = (mode.lower() == "pr")
+        filename = f"{'pr' if is_pr else 'export'}_{self.session_id}_{now_str}.md"
+        out_path = EXPORTS_DIR / filename
+
+        # Analyze session content
+        user_queries = []
+        assistant_responses = []
+        modified_files = set()
+        explored_files = set()
+        executed_commands = []
+        tool_counts: Dict[str, int] = {}
+
+        for m in self.messages:
+            role = m.get("role")
+            if role == "user":
+                q = m.get("display_query") or m.get("content", "")
+                if q:
+                    user_queries.append(q)
+                for f in m.get("attached_files", []):
+                    explored_files.add(f.lstrip("@").split(":")[0])
+            elif role == "assistant":
+                content = m.get("content")
+                if content:
+                    assistant_responses.append(content)
+                for tc in m.get("tool_calls", []):
+                    fn = tc.get("function", {})
+                    name = fn.get("name", "")
+                    tool_counts[name] = tool_counts.get(name, 0) + 1
+                    try:
+                        args = json.loads(fn.get("arguments", "{}"))
+                    except Exception:
+                        args = {}
+                    if name in ["write_file", "edit_file"] and "path" in args:
+                        modified_files.add(args["path"])
+                    elif name in ["read_file", "list_dir"] and "path" in args:
+                        explored_files.add(args["path"])
+                    elif name == "run_command" and "command" in args:
+                        executed_commands.append(args["command"])
+
+        # Remove explored files that were also modified
+        explored_files = explored_files - modified_files
+
+        first_query = user_queries[0] if user_queries else "AGX Development Session"
+        first_line = first_query.strip().splitlines()[0][:70]
+
+        lines = []
+        if is_pr:
+            lines.append(f"# {first_line}")
+            lines.append("")
+            lines.append("## 📌 Proje / Değişiklik Özeti")
+            lines.append(f"Bu Pull Request, **{self.workspace}** çalışma alanında AGX ({self.get_model_display_name()}) yardımıyla gerçekleştirilen teknik geliştirmeleri içermektedir.")
+            lines.append("")
+            lines.append("### 🎯 Hedef ve Kullanıcı İstekleri")
+            for i, q in enumerate(user_queries[:5], 1):
+                clean_q = q.replace("\n", " ").strip()[:90]
+                lines.append(f"{i}. {clean_q}")
+            lines.append("")
+            lines.append("## 🛠️ Değiştirilen ve Oluşturulan Dosyalar")
+            if modified_files:
+                for f in sorted(modified_files):
+                    lines.append(f"- `{f}`")
+            else:
+                lines.append("- *(Bu oturumda doğrudan dosya yazma/düzenleme aracı çağrılmadı)*")
+            lines.append("")
+            if explored_files:
+                lines.append("### 🔍 İncelenen / Referans Verilen Dosyalar")
+                for f in sorted(explored_files):
+                    lines.append(f"- `{f}`")
+                lines.append("")
+            if executed_commands:
+                lines.append("## 🧪 Doğrulama ve Çalıştırılan Komutlar")
+                lines.append("```bash")
+                for cmd in executed_commands[:10]:
+                    lines.append(cmd)
+                lines.append("```")
+                lines.append("")
+            lines.append("## 📝 İlgili Notlar ve Oturum Bilgisi")
+            lines.append(f"- **Oturum Kimliği:** `{self.session_id}`")
+            lines.append(f"- **Model:** `{self.get_model_display_name()}`")
+            lines.append(f"- **Tarih:** `{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}`")
+        else:
+            lines.append(f"# AGX Teknik Oturum Raporu — {self.session_id}")
+            lines.append("")
+            lines.append(f"> **Tarih:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  ")
+            lines.append(f"> **Çalışma Alanı:** `{self.workspace}`  ")
+            lines.append(f"> **Model:** {self.get_model_display_name()}  ")
+            lines.append(f"> **Toplam Kullanıcı Turu:** {len(user_queries)}  ")
+            lines.append("")
+            lines.append("---")
+            lines.append("")
+            lines.append("## 1. 📊 Oturum İstatistikleri & Araç Kullanımı")
+            if tool_counts:
+                for t_name, count in sorted(tool_counts.items(), key=lambda x: -x[1]):
+                    lines.append(f"- **`{t_name}`**: {count} çağrı")
+            else:
+                lines.append("- *(Araç çağrısı yapılmadı, doğrudan çıkarım oturumu)*")
+            lines.append("")
+            if modified_files:
+                lines.append("### ✍️ Düzenlenen / Yazılan Dosyalar")
+                for f in sorted(modified_files):
+                    lines.append(f"- `{f}`")
+                lines.append("")
+            if explored_files:
+                lines.append("### 🔍 İncelenen Dosyalar")
+                for f in sorted(explored_files):
+                    lines.append(f"- `{f}`")
+                lines.append("")
+            if executed_commands:
+                lines.append("### ⚡ Terminal Komutları")
+                lines.append("```bash")
+                for c in executed_commands:
+                    lines.append(c)
+                lines.append("```")
+                lines.append("")
+            lines.append("---")
+            lines.append("")
+            lines.append("## 2. 💬 Diyalog ve Teknik Kararlar")
+            lines.append("")
+            turn_idx = 1
+            for m in self.messages:
+                r = m.get("role")
+                if r == "user":
+                    q = m.get("display_query") or m.get("content", "")
+                    lines.append(f"### 👤 Kullanıcı (Tur {turn_idx})")
+                    lines.append(q)
+                    lines.append("")
+                    turn_idx += 1
+                elif r == "assistant":
+                    c = m.get("content")
+                    if c:
+                        lines.append(f"### 🤖 AGX Asistan")
+                        lines.append(c)
+                        lines.append("")
+
+        content_str = "\n".join(lines)
+        out_path.write_text(content_str, encoding="utf-8")
+        return out_path, content_str
 
     def add_user_message(self, text: str) -> List[str]:
         attached_files, attached_blocks = resolve_attached_files(text, self.workspace)

@@ -69,6 +69,39 @@ CRITICAL_PATH_GLOBS = [
     "go.mod",
 ]
 
+APPROVAL_MODES = {
+    "smart": "🟡 Akıllı Güvenlik (Varsayılan: Yalnızca yıkıcı komut ve kritik dosya üzerine yazmalarda sorar)",
+    "auto": "🟢 Otomatik Onay (YOLO Modu: Onay sorulmaz, tam otonom çalışır)",
+    "strict": "🔴 Sıkı Denetim (Tüm dosya düzenleme ve komut yürütmelerinde onay sorar)"
+}
+
+def should_require_approval(
+    name: str,
+    args: Dict[str, Any],
+    approval_mode: str = "smart",
+    workspace: str = "."
+) -> Tuple[bool, str, str]:
+    """
+    Determines whether a tool execution requires human approval based on the active approval_mode.
+    approval_mode:
+      - 'auto' / 'yolo' / 'accept-all': Never requires approval (returns False, 'LOW', '').
+      - 'smart' (default): Intercepts destructive commands and critical file overwrites.
+      - 'strict': Prompts for all file modifications and commands.
+    Returns: (requires_approval: bool, risk_level: str, reason: str)
+    """
+    mode = (approval_mode or "smart").lower().strip()
+    if mode in ["auto", "yolo", "accept-all", "all"]:
+        return False, "LOW", ""
+
+    if mode == "strict":
+        if name in ["write_file", "edit_file", "run_command"]:
+            target = args.get("path") or args.get("command") or name
+            return True, "HIGH", f"Sıkı denetim modu: '{name}' eylemi onay gerektiriyor ({target})"
+        return False, "LOW", ""
+
+    # Default 'smart' mode: evaluate destructive/critical actions
+    return is_critical_action(name, args, workspace=workspace)
+
 def is_critical_action(
     name: str,
     args: Dict[str, Any],
@@ -171,3 +204,25 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
     except (KeyboardInterrupt, EOFError):
         console.print("\n[bold red]✖ İptal edildi.[/bold red]\n")
         return False
+
+def print_approval_modes(current_mode: str = "smart"):
+    """Displays an informative table of available approval and permission modes."""
+    table = Table(title="[bold cyan]🛡️ AGX Onay ve İzin Modları (Approval Modes)[/bold cyan]", box=ROUNDED, border_style="cyan")
+    table.add_column("Mod Adı", style="bold yellow", width=14)
+    table.add_column("Durum", width=12, justify="center")
+    table.add_column("Açıklama", style="white")
+
+    norm_current = (current_mode or "smart").lower().strip()
+    modes = [
+        ("smart", "Akıllı (Varsayılan)", "Yalnızca yıkıcı komutlarda (rm -rf, git reset) ve kritik dosya üzerine yazmalarda onay sorar."),
+        ("auto", "Tam Otonom (YOLO)", "Hiçbir eylemde onay sorulmaz; tüm dosya düzenlemeleri ve terminal komutları anında yürütülür."),
+        ("strict", "Sıkı Denetim", "Tüm dosya oluşturma/düzenleme ve terminal komutları öncesinde açık onay talep eder.")
+    ]
+
+    for m_id, m_label, desc in modes:
+        is_active = (norm_current == m_id or (norm_current in ["yolo", "accept-all"] and m_id == "auto"))
+        status = "[bold green]● AKTİF[/bold green]" if is_active else "[dim]Pasif[/dim]"
+        table.add_row(f"{m_id}", status, desc)
+
+    console.print(table)
+    console.print("[dim]Kullanım: /approval [auto|smart|strict] veya kısayollar: /yolo (tam otonom), /safe (akıllı)[/dim]\n")

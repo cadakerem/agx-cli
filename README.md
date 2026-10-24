@@ -30,10 +30,13 @@
 * **🌐 Zero-Cost Web Search & Documentation Retrieval (`search_web` / `fetch_url`):**
   * **DuckDuckGo Integration:** Look up live API documentation, syntax examples, and error traces directly from the terminal or sub-agent with zero external API key requirements and zero token penalty.
   * **Sanitized Text Fetcher:** Extracts clean, readable Markdown from documentation URLs with full stripping of boilerplate scripts, styles, and headers.
-* **🛡️ Human-in-the-Loop Safety Shield & Dual Confirmation:**
-  * **Destructive Action Interception:** Detects high-risk shell commands (`rm -rf`, `del /f /s`, `git reset --hard`, `git clean -f`, `git push --force`, `taskkill`) and sensitive file overwrites (`.env`, `package.json`, `setup.py`, private keys).
-  * **Interactive Console Prompts:** Displays high-visibility warning panels in the terminal and requires explicit `[y/N]` confirmation before executing.
-  * **Telegram Inline Keyboards:** When operated remotely, pushes real-time `[✅ Onayla]` and `[❌ Reddet]` inline buttons to Telegram with 60-second timeout and instant callback query resolution.
+* **🛡️ Configurable Approval Modes & Human-in-the-Loop Shield:**
+  * **Three Permission Tiers:**
+    * **`smart` (Default):** Intercepts destructive commands (`rm -rf`, `git reset --hard`, `git clean -f`, `git push --force`, `taskkill`) and sensitive file overwrites (`.env`, `package.json`, `setup.py`), prompting for user confirmation.
+    * **`auto` (YOLO / Accept-All):** Fully autonomous mode (`agx -y`, `/yolo`, `/approval auto`). Executes all tools, file writes, edits, and terminal commands automatically without interruption.
+    * **`strict`:** Requires manual confirmation before every single file edit and terminal command.
+  * **Dual Interface Control:** Switch modes on the fly via slash commands (`/approval auto|smart|strict`, `/yolo`, `/safe`), CLI flags (`agx -y`), or remotely via Telegram (`/yolo`, `/safe`).
+  * **Telegram Inline Keyboards:** Sends real-time `[✅ Onayla]` / `[❌ Reddet]` callback buttons with a 60-second timeout when in `smart` or `strict` modes.
 * **🎨 Vibrant High-Contrast Antigravity Typography:**
   * High-contrast **Dracula / OneDark** palette (`#f8f8f2` body prose, `#f1fa8c` warm yellow bold, `#50fa7b` neon green code, `#8be9fd` cyan numbering, `#bd93f9` purple headers).
   * Multi-level bullet indentation and full-width terminal dividers.
@@ -150,6 +153,7 @@ python cli.py --remote
 | `/usage` | `/u` | View session latency (TTFT), speed (tok/s), and credit quotas |
 | `/thought` | `/th` | Expand and inspect the reasoning steps of the last answer |
 | `/test-loop [cmd]` | `/loop`, `/tdd` | Run test suite and autonomously repair failures in a loop |
+| `/approval [mode]` | `/yolo`, `/safe` | Configure permission tier (auto/yolo, smart, strict) |
 | `/export [pr]` | `/exp` | Export session log to Markdown report or GitHub PR summary |
 | `/skills` | `/sk` | List all dynamic agent skills (symlinked from Obsidian) |
 | `/<skill-name>` | | Direct invocation of specialized agent skills (e.g. `/code-review`) |
@@ -230,6 +234,7 @@ agx/
 ├── tools.py         # Local tool implementations & function schemas
 ├── ui.py            # Rich terminal panels, autocomplete & live indicators
 ├── usage.py         # Session metrics tracker (TTFT, tok/s, credit usage)
+├── test_approval_modes.py # Unit tests for approval modes (auto/yolo, smart, strict)
 ├── test_remote.py   # Unit tests for Telegram remote bridge & concurrency
 ├── test_safety.py   # Unit tests for safety interception & inline approvals
 ├── test_search_files.py # Unit tests for workspace regex code search

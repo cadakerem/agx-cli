@@ -48,7 +48,17 @@ def make_toolbar(agent: Agent):
             remote_tag = ' · <style fg="#00ffff"><b>[REMOTE ON]</b></style>' if is_remote_active else ""
             raw_remote = " · [REMOTE ON]" if is_remote_active else ""
 
-            raw_status = f"{mode_label} · {model_label} · {quota_label}{raw_remote}"
+            appr_tag = ""
+            raw_appr = ""
+            appr_mode = getattr(agent, "approval_mode", "smart")
+            if appr_mode in ["auto", "yolo"]:
+                appr_tag = ' · <style fg="#50fa7b"><b>[YOLO]</b></style>'
+                raw_appr = " · [YOLO]"
+            elif appr_mode == "strict":
+                appr_tag = ' · <style fg="#ff5555"><b>[STRICT]</b></style>'
+                raw_appr = " · [STRICT]"
+
+            raw_status = f"{mode_label} · {model_label} · {quota_label}{raw_appr}{raw_remote}"
             padding = max(0, cols - len(raw_status) - 4)
 
             return HTML(
@@ -59,6 +69,7 @@ def make_toolbar(agent: Agent):
                 f'<style fg="#aaaaaa">{model_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{quota_label}</style>'
+                f'{appr_tag}'
                 f'{remote_tag}'
             )
         except Exception:
@@ -241,6 +252,20 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         print_export(agent, mode=mode)
     elif cmd == "/test-loop":
         run_test_loop(agent, arg)
+    elif cmd.startswith("/approval"):
+        sub_arg = (arg or "").lower().strip()
+        if cmd == "/approval auto" or sub_arg in ["auto", "yolo", "all", "accept-all"]:
+            agent.approval_mode = "auto"
+            console.print("[bold green]✔ Tam Otonom Mod (YOLO / Auto-Approve) aktif edildi.[/bold green] Hiçbir eylem için onay sorulmayacak, tüm işlemler doğrudan yürütülecektir.\n")
+        elif cmd == "/approval smart" or sub_arg in ["smart", "safe", "default"]:
+            agent.approval_mode = "smart"
+            console.print("[bold yellow]✔ Akıllı Güvenlik Modu aktif edildi.[/bold yellow] Yalnızca yıkıcı komutlarda ve kritik dosya üzerine yazmalarda onay istenecek.\n")
+        elif cmd == "/approval strict" or sub_arg in ["strict", "ask", "ask-all"]:
+            agent.approval_mode = "strict"
+            console.print("[bold red]✔ Sıkı Denetim Modu aktif edildi.[/bold red] Tüm dosya düzenlemeleri ve komut yürütmelerinde onay talep edilecek.\n")
+        else:
+            from safety import print_approval_modes
+            print_approval_modes(agent.approval_mode)
     elif cmd == "/git":
         run_git_command(agent.workspace, arg)
     elif cmd == "/remote-control":
@@ -435,13 +460,16 @@ def main():
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
+    parser.add_argument("-y", "--auto-approve", "--yolo", action="store_true", help="Auto-approve all actions and tool calls without asking.")
+    parser.add_argument("--strict", action="store_true", help="Strict mode: require manual confirmation for all tool calls and edits.")
     parser.add_argument("--remote", action="store_true", help="Start directly in on-demand Telegram Remote Control bridge mode.")
     parser.add_argument("--verbose-thought", action="store_true", help="Stream full reasoning/chain-of-thought tokens directly to console.")
 
     args = parser.parse_args()
 
+    approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
     router = LLMRouter(current_model=args.model)
-    agent = Agent(router=router)
+    agent = Agent(router=router, approval_mode=approval_mode)
     agent.verbose_thought = args.verbose_thought
 
     if args.resume:

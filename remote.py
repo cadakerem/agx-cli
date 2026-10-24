@@ -494,8 +494,29 @@ class TelegramRemoteBridge:
             loop_prompt = f"Execute test command `{clean_cmd}` using run_command. If it fails, analyze the error trace, inspect and fix the code using your tools, and re-run tests until green."
             self._handle_prompt(chat_id, loop_prompt)
 
+        elif raw_cmd in ["/approval", "/approvals", "/yolo", "/safe", "/permission"]:
+            arg_lower = (arg or "").lower().strip()
+            if raw_cmd == "/yolo" or arg_lower in ["auto", "yolo", "all", "accept-all"]:
+                self.agent.approval_mode = "auto"
+                self.client.send_message(chat_id, "🟢 *Tam Otonom Mod (YOLO) Aktif*\nKritik eylemler ve tüm dosya düzenlemeleri onay sorulmadan otomatik yürütülecek.")
+            elif raw_cmd == "/safe" or arg_lower in ["smart", "safe", "default"]:
+                self.agent.approval_mode = "smart"
+                self.client.send_message(chat_id, "🟡 *Akıllı Güvenlik Modu Aktif*\nYalnızca yıkıcı komutlarda ve kritik dosya üzerine yazmalarda onay butonları gönderilecek.")
+            elif arg_lower in ["strict", "ask", "ask-all"]:
+                self.agent.approval_mode = "strict"
+                self.client.send_message(chat_id, "🔴 *Sıkı Denetim Modu Aktif*\nTüm dosya düzenlemeleri ve komut yürütmelerinde onay butonları gönderilecek.")
+            else:
+                curr = getattr(self.agent, "approval_mode", "smart")
+                self.client.send_message(
+                    chat_id,
+                    f"🛡️ *AGX Onay Modu*: `{curr.upper()}`\n\n"
+                    f"• `/yolo` veya `/approval auto` – Tam otonom onay\n"
+                    f"• `/safe` veya `/approval smart` – Yalnızca kritiklerde sor\n"
+                    f"• `/approval strict` – Her eylemde sor"
+                )
+
         else:
-            self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /test-loop, /stop")
+            self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /test-loop, /approval, /stop")
 
     def transcribe_voice(self, audio_bytes: bytes, filename: str = "voice.ogg") -> str:
         """Transcribes voice audio using Groq Whisper LPU API with zero LLM text token cost."""

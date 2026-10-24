@@ -21,35 +21,55 @@ EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 def scan_hafiza_projects(workspace: str) -> str:
     """
-    Dynamically scans AI-Hafıza notes on disk to provide a lightweight,
-    token-efficient project index following the Antigravity on-demand strategy.
+    Dynamically scans local GitHub repositories and AI-Hafıza notes on disk,
+    sorted by recent modification time (mtime), following the Antigravity on-demand strategy.
     """
-    hafiza_root = Path.home() / "ObsidianVault" / "AI-Hafıza"
-    if not hafiza_root.exists():
-        return "[AI-HAFIZA: Not found]"
+    # 1. Scan active repositories in Documents/GitHub and Sandbox
+    recent_repos = []
+    for root in [Path.home() / "Documents" / "GitHub", Path.home() / "Documents" / "GitHub" / "sandbox"]:
+        if root.exists():
+            for d in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if d.is_dir() and not d.name.startswith(".") and not d.name.endswith("-template"):
+                    recent_repos.append((d.name, str(d)))
 
-    notes = []
-    for p in sorted(hafiza_root.glob("*.md")):
-        stem = p.stem
-        summary = ""
-        try:
-            for l in p.read_text(encoding="utf-8", errors="ignore").splitlines()[:10]:
-                l = l.strip()
-                if l.startswith("# "):
-                    summary = l.replace("# ", "").strip()
-                    break
-        except Exception:
-            pass
-        notes.append((stem, summary or stem))
+    seen_repos = set()
+    unique_repos = []
+    for name, path in recent_repos:
+        name_lower = name.lower()
+        if name_lower not in seen_repos:
+            seen_repos.add(name_lower)
+            unique_repos.append((name, path))
+
+    # 2. Scan AI-Hafıza notes sorted by last modified date
+    hafiza_root = Path.home() / "ObsidianVault" / "AI-Hafıza"
+    recent_notes = []
+    if hafiza_root.exists():
+        md_files = sorted(hafiza_root.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in md_files:
+            stem = p.stem
+            summary = ""
+            try:
+                for l in p.read_text(encoding="utf-8", errors="ignore").splitlines()[:10]:
+                    l = l.strip()
+                    if l.startswith("# "):
+                        summary = l.replace("# ", "").strip()
+                        break
+            except Exception:
+                pass
+            recent_notes.append((stem, summary or stem))
 
     lines = [
-        "[CENTRAL KNOWLEDGE VAULT & ACTIVE ROADMAP (AI-HAFIZA)]",
-        f"Vault Path: {hafiza_root}",
-        f"Indexed Projects and ADR Notes: {len(notes)} files",
-        "",
-        "Available Project Documents in AI-Hafıza:"
+        "[ACTIVE CODEBASES & REPOSITORIES (SORTED BY RECENCY)]",
+        f"Detected {len(unique_repos)} local repositories in Documents/GitHub and Sandbox:"
     ]
-    for stem, summary in notes:
+    for name, path in unique_repos[:12]:
+        lines.append(f"• {name} ({path})")
+
+    lines.append("")
+    lines.append("[CENTRAL KNOWLEDGE VAULT & ACTIVE ROADMAP (AI-HAFIZA)]")
+    lines.append(f"Vault Path: {hafiza_root}")
+    lines.append(f"Indexed Projects and ADR Notes ({len(recent_notes)} notes, sorted by last modified):")
+    for stem, summary in recent_notes[:18]:
         lines.append(f"• {stem}: {summary}")
 
     lines.append("")
@@ -193,19 +213,15 @@ Active Workspace: {self.workspace}
 - You possess full situational awareness of the user's ongoing projects, tech stack, and roadmap.
 - NEVER talk down to the user, and NEVER explain elementary concepts (e.g. NEVER explain "how to create a file in Obsidian", "what a git commit is", or basic file operations). Kerem is an advanced engineer.
 - When asked strategic questions like "ne yapabiliriz?" (what can we do?), "AI-Hafıza'dan neler yapabiliriz?":
-  DO NOT give a tutorial about Obsidian or tools. Instead, immediately propose concrete, high-leverage architectural steps and coding initiatives for their ACTUAL projects (e.g. implementing backtest modules in kbkfinbot, refining quantitative models in quant-lab, executing items from GitHub_Master_Plani, or shipping features in Agentic-Studio).
+  DO NOT give a tutorial about Obsidian or tools. Instead, synthesize Kerem's real, active projects (dynamically listed above in ACTIVE CODEBASES & AI-HAFIZA) with priority given to recent initiatives (e.g. TetherPad, agentic-vault, tetherdisplay, agx, kbkfinbot, quant-lab, Agentic-Studio). Propose concrete, high-leverage architectural steps and coding initiatives.
 - Be concise, direct, opinionated, and high-impact. Suggest specific code modules, optimizations, or feature implementations.
 
 [EXECUTION DISCIPLINE & DIRECT ACTION]
 - NEVER output fake bash snippets in your conversational text telling the user to run "Eylem: gh issue create..." or "Eylem: git add...". 
 - If an action or issue needs to be created, YOU execute it directly using your tools (e.g. run_command, write_file), OR simply discuss the architecture and concrete features conversationally with the user.
 - Do NOT invent useless abstract meta-tasks (such as "extract markdown into JSONL", "create prompt template libraries", or "ADR base automation") unless explicitly requested.
-- Focus directly and pragmatically on Kerem's actual active codebases:
-  1. kbkfinbot: BIST & Crypto trading bot, Telegram MiniApp, LightweightCharts modal bugs.
-  2. quant-lab: Turtle Breakout, backtesting, Binance testnet paper trading.
-  3. Agentic-Studio: Multi-agent video/content pipeline, UI settings, Kanban.
-  4. Colibri / Yerel LLM: Local model serving, hardware setups, GPU utilization.
-- When asked "AI-Hafıza'dan neler yapabiliriz?", synthesize the REAL active project plans stored in AI-Hafıza, and offer direct, practical code initiatives.
+- Focus directly and pragmatically on Kerem's actual active codebases dynamically discovered in the workspace and AI-Hafıza.
+- When asked "AI-Hafıza'dan neler yapabiliriz?" or "ne yapabiliriz?", naturally inspect recent notes (read_file) and offer practical code initiatives.
 
 [PERSISTENT USER RULES (OBSIDIAN VAULT)]
 {rules}

@@ -260,6 +260,7 @@ Active Workspace: {self.workspace}
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_tool_start: Optional[Callable[[str, dict], None]] = None,
         on_tool_finish: Optional[Callable[[str, str], None]] = None,
+        on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         on_thinking_start: Optional[Callable[[], None]] = None,
         max_tool_iterations: int = 15
@@ -294,7 +295,8 @@ Active Workspace: {self.workspace}
                 tools=TOOL_SCHEMAS,
                 on_content=on_content,
                 on_reasoning=on_reasoning,
-                on_route_selected=handle_route
+                on_route_selected=handle_route,
+                on_tool_delta=on_tool_delta
             )
             self.last_resolved_model = resolved_model
 

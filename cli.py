@@ -182,6 +182,7 @@ def run_interactive(agent: Agent):
                     on_reasoning=handler.on_reasoning,
                     on_tool_start=handler.on_tool_start,
                     on_tool_finish=handler.on_tool_finish,
+                    on_tool_delta=handler.on_tool_delta,
                     on_route_selected=handler.on_route_selected,
                     on_thinking_start=handler.start_thinking
                 )
@@ -210,6 +211,7 @@ def run_print_mode(agent: Agent, prompt: str):
             on_reasoning=handler.on_reasoning,
             on_tool_start=handler.on_tool_start,
             on_tool_finish=handler.on_tool_finish,
+            on_tool_delta=handler.on_tool_delta,
             on_route_selected=handler.on_route_selected,
             on_thinking_start=handler.start_thinking
         )

@@ -71,7 +71,8 @@ class LLMRouter:
         tools: Optional[List[Dict[str, Any]]] = None,
         on_content: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
-        on_route_selected: Optional[Callable[[str, str], None]] = None
+        on_route_selected: Optional[Callable[[str, str], None]] = None,
+        on_tool_delta: Optional[Callable[[str, str, str], None]] = None
     ) -> Tuple[str, List[Dict[str, Any]], str]:
         last_user_prompt = ""
         for m in reversed(messages):
@@ -164,6 +165,12 @@ class LLMRouter:
 
                             if tc_chunk.function and tc_chunk.function.arguments:
                                 tool_calls_map[idx]["arguments"] += tc_chunk.function.arguments
+                                if on_tool_delta:
+                                    on_tool_delta(
+                                        tool_calls_map[idx]["name"],
+                                        tc_chunk.function.arguments,
+                                        tool_calls_map[idx]["arguments"]
+                                    )
 
                 final_tool_calls = []
                 for idx in sorted(tool_calls_map.keys()):

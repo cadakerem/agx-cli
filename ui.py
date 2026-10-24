@@ -378,8 +378,52 @@ class UIStreamHandler:
         self.content_buffer += clean_chunk
         self.streamer.write_chunk(clean_chunk)
 
+    def on_tool_delta(self, name: str, chunk: str, full_args: str):
+        """Streams tool call parameters in real time as tokens arrive from LLM."""
+        self._flush_thought()
+
+        preview = ""
+        cmd_match = re.search(r'"command"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)', full_args)
+        if cmd_match:
+            preview = cmd_match.group(1).replace("\\n", " ").replace('\\"', '"')
+        else:
+            path_match = re.search(r'"path"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)', full_args)
+            if path_match:
+                preview = path_match.group(1)
+
+        if not preview:
+            preview = full_args.strip().replace("\n", " ").replace('"', '')
+
+        if len(preview) > 65:
+            preview = preview[:62] + "..."
+
+        verb = "Running" if name == "run_command" else "Exploring" if name in ["read_file", "list_dir"] else "Preparing"
+        msg = f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{name}[/white] [dim]{preview}...[/dim]"
+
+        if self.tool_live is None:
+            self.tool_live = Live(
+                Text.from_markup(msg),
+                console=console,
+                transient=True,
+                refresh_per_second=15
+            )
+            self.tool_live.start()
+        else:
+            try:
+                self.tool_live.update(Text.from_markup(msg))
+            except Exception:
+                pass
+
     def on_tool_start(self, name: str, args: dict):
         self._flush_thought()
+
+        # Stop streaming live indicator if active
+        if self.tool_live:
+            try:
+                self.tool_live.stop()
+            except Exception:
+                pass
+            self.tool_live = None
 
         self.tool_start_time = time.time()
         self.current_tool_name = name
@@ -511,8 +555,10 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
         if b.complete_state and b.complete_state.completions:
             comp = b.complete_state.current_completion or b.complete_state.completions[0]
             b.apply_completion(comp)
+            return
+
         # 2. Or if buffer starts with '/' without space (e.g. user typed /mo or /usa directly)
-        elif b.text.startswith('/') and ' ' not in b.text:
+        if b.text.startswith('/') and ' ' not in b.text and '\n' not in b.text:
             typed = b.text.lower()
             if typed in SLASH_ALIASES:
                 b.text = SLASH_ALIASES[typed]
@@ -522,7 +568,18 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
                 if matches:
                     b.text = matches[0]
                     b.cursor_position = len(b.text)
+
         b.validate_and_handle()
+
+    @kb.add('escape', 'enter')
+    def on_alt_enter(event):
+        """Insert newline for multi-line editing (Alt+Enter / Esc+Enter)."""
+        event.current_buffer.insert_text('\n')
+
+    @kb.add('c-j')
+    def on_ctrl_j(event):
+        """Insert newline for multi-line editing (Ctrl+J / Ctrl+Enter)."""
+        event.current_buffer.insert_text('\n')
 
     session = PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
@@ -532,6 +589,8 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
         complete_while_typing=True,
         bottom_toolbar=get_bottom_toolbar,
         reserve_space_for_menu=0,
+        multiline=True,
+        prompt_continuation=lambda w, l, s: HTML('<style fg="#555555">... </style>'),
         style=style
     )
     # Prevent default buffer window from expanding to the full terminal height,

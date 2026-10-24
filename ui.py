@@ -351,6 +351,7 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
         auto_suggest=AutoSuggestFromHistory(),
         completer=SlashCompleter(),
         bottom_toolbar=get_bottom_toolbar,
+        reserve_space_for_menu=0,
         style=style
     )
     # Prevent default buffer window from expanding to the full terminal height,

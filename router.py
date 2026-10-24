@@ -17,6 +17,7 @@ CODING_PATTERNS = [
     r"(script|def\s+|import\s+|dosya|file|read_file|write_file|edit_file|run_command|list_dir|listele|dizin)",
     r"(algoritma|algorithm|database|veritaban|sql|query|api|endpoint|architecture|mimari)",
     r"(regex|powershell|bash|sh|cmd|curl|npm|pip|pnpm|cargo|git|commit|pull|push)",
+    r"(haf[iı]za|proje|plan|ne yapabiliriz|neler yapabiliriz|incele|bak|yol haritas|roadmap|durum|analiz|strateji|öneri|kbkfinbot|quant|trade|bot)",
     r"```",
     r"(\{|\}|\=\>|===|!==|def\s+\w+\(|class\s+\w+:)"
 ]
@@ -45,7 +46,7 @@ class LLMRouter:
                     self.clients[provider_name] = OpenAI(
                         base_url=cfg["base_url"],
                         api_key=api_key,
-                        timeout=35.0,
+                        timeout=40.0,
                         max_retries=1
                     )
                     logger.info(f"Initialized client for provider: {provider_name}")

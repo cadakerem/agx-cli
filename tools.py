@@ -1,5 +1,6 @@
 import os
 import subprocess
+import platform
 from pathlib import Path
 from typing import Optional, Callable, Any
 
@@ -53,11 +54,18 @@ def tool_edit_file(path: str, target: str, replacement: str) -> str:
     except Exception as e:
         return f"Error editing file: {e}"
 
+def get_shell_command(command: str) -> list:
+    """Returns the platform-appropriate shell command invocation list."""
+    if platform.system() == "Windows":
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    else:
+        shell = os.environ.get("SHELL", "/bin/bash")
+        return [shell, "-c", command]
+
 def tool_run_command(command: str, timeout: int = 60) -> str:
     try:
-        # Run in PowerShell
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            get_shell_command(command),
             capture_output=True,
             text=True,
             timeout=timeout,

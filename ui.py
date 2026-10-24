@@ -49,6 +49,8 @@ SLASH_COMMAND_DEFS = {
     "/test-loop": "Run test command and autonomously repair failures in a loop (/test-loop <cmd>)",
     "/export": "Export session to Markdown report or PR template (/export, /export pr)",
     "/compact": "Compress and summarize prior dialogue to reclaim 80%+ context tokens (/compact, /comp)",
+    "/keys": "Inspect configured API keys and credential resolution sources",
+    "/key": "Save or update API key to ~/.agx/keys.json (/key <provider> <key>)",
     "/approval": "Configure approval mode (/approval auto|smart|strict, /yolo, /safe)",
     "/git": "Execute Git commands directly in workspace (/git status, diff, commit, log)",
     "/remote-control": "Start on-demand Telegram Remote Control bridge (/remote)",
@@ -86,6 +88,8 @@ SLASH_ALIASES = {
     "/res": "/resume",
     "/exp": "/export",
     "/comp": "/compact",
+    "/apikey": "/key",
+    "/apikeys": "/keys",
     "/approvals": "/approval",
     "/permission": "/approval",
     "/perm": "/approval",
@@ -504,6 +508,45 @@ def run_git_command(workspace: str, arg_str: str):
             console.print()
         except Exception as e:
             console.print(f"[bold red]Git execution error:[/bold red] {e}\n")
+
+def print_keys_status(workspace: Optional[str] = None):
+    from config import KEYS, KEYS_SOURCES, mask_key, reload_api_keys
+    reload_api_keys(workspace=workspace)
+
+    table = Table(title="[bold cyan]AGX API Keys & Multi-Tier Resolution[/bold cyan]", box=ROUNDED, border_style="cyan")
+    table.add_column("Provider / Key", style="bold yellow", width=22)
+    table.add_column("Status", justify="center", width=14)
+    table.add_column("Resolved Value", style="white", width=18)
+    table.add_column("Resolution Source / Tier", style="dim", width=32)
+
+    tracked = [
+        ("Groq (LPU)", "GROQ_API_KEY"),
+        ("Nvidia NIM", "NVIDIA_API_KEY"),
+        ("Telegram Bot", "TELEGRAM_BOT_TOKEN"),
+        ("OpenAI", "OPENAI_API_KEY"),
+        ("Anthropic", "ANTHROPIC_API_KEY"),
+        ("Google Gemini", "GEMINI_API_KEY"),
+        ("OpenRouter", "OPENROUTER_API_KEY"),
+        ("Tavily Search", "TAVILY_API_KEY"),
+        ("DeepSeek", "DEEPSEEK_API_KEY"),
+    ]
+
+    for label, env_var in tracked:
+        val = KEYS.get(env_var, "")
+        source = KEYS_SOURCES.get(env_var, "")
+        if val:
+            status = "[bold green]Configured[/bold green]"
+            masked = mask_key(val)
+            source_display = source or "Active"
+        else:
+            status = "[dim red]Missing[/dim red]"
+            masked = "[dim]-[/dim]"
+            source_display = "[dim]-[/dim]"
+        table.add_row(f"{label}\n[dim]{env_var}[/dim]", status, masked, source_display)
+
+    console.print(table)
+    console.print("[dim]Resolution Priority: Environment -> Workspace .env -> AGX Repo .env -> ~/.agx/keys.json -> ~/.agx/.env -> llm-proxy-cli[/dim]")
+    console.print("[dim]Tip: Use '/key <provider> <key>' to save credentials directly to ~/.agx/keys.json[/dim]\n")
 
 def print_models(current_model: str):
     table = Table(title="[bold green]Verified Elite Models (Strictly High-Performance Only)[/bold green]", box=ROUNDED, border_style="green")

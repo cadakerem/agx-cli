@@ -1,4 +1,5 @@
 import os
+import platform
 import re
 import json
 import time
@@ -148,7 +149,7 @@ class Agent:
     def __init__(self, router: Optional[LLMRouter] = None, session_id: Optional[str] = None, workspace: Optional[str] = None, approval_mode: str = "smart"):
         self.router = router or LLMRouter(current_model=DEFAULT_MODEL)
         self.messages: List[Dict[str, Any]] = []
-        self.workspace = workspace or os.getcwd()
+        self.workspace = str(Path(workspace).resolve()) if workspace else os.getcwd()
         self.approval_mode = (approval_mode or "smart").lower().strip()
         self.last_resolved_model: Optional[str] = None
         self._system_prompt_cache: Optional[str] = None
@@ -157,6 +158,8 @@ class Agent:
         self.remote_bridge: Optional[Any] = None
         self.auto_compact: bool = True
         self.compact_threshold: int = 8000
+        from config import reload_api_keys
+        reload_api_keys(workspace=self.workspace)
         self.reset_session(session_id=session_id)
 
     def get_model_display_name(self) -> str:
@@ -202,13 +205,17 @@ class Agent:
         skills = build_skills_summary()
         portfolio = scan_hafiza_projects(self.workspace)
         current_time = datetime.now().isoformat()
+        os_sys = platform.system()
+        os_rel = platform.release()
+        os_shell = "powershell" if os_sys == "Windows" else os.environ.get("SHELL", "/bin/bash")
 
         prompt = f"""You are AGX, an elite autonomous software engineering agent built on the Antigravity architecture.
 You pair-program with Kerem as a senior architect, co-founder, and technical peer.
 
 [SYSTEM METADATA]
 Current Time: {current_time}
-Operating System: Windows
+Operating System: {os_sys} ({os_rel})
+Shell: {os_shell}
 Active Workspace: {self.workspace}
 
 {portfolio}

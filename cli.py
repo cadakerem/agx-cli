@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.box import ROUNDED
 
-from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS
+from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS, save_api_key, mask_key
 from router import LLMRouter
 from agent import Agent
 from symlinks import load_skills
@@ -24,6 +24,7 @@ from ui import (
     print_history,
     print_thought,
     print_export,
+    print_keys_status,
     run_git_command,
     create_prompt_session,
     UIStreamHandler,
@@ -262,6 +263,23 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             console.print("[dim]● Compacting conversation context with Groq...[/dim]")
             old_tok, new_tok, pct = agent.compact()
             console.print(f"[bold green]✔ Context successfully compacted:[/bold green] [bold cyan]{old_tok:,}[/bold cyan] → [bold green]{new_tok:,}[/bold green] tokens [dim]({pct:.0f}% reduction)[/dim]\n")
+    elif cmd in ["/keys", "/key"]:
+        if cmd == "/keys" or not arg:
+            print_keys_status(agent.workspace)
+        else:
+            parts = arg.split(maxsplit=1)
+            if len(parts) < 2:
+                console.print("[yellow]Usage: /key <provider> <api_key>[/yellow]")
+                console.print("[dim]Examples: /key groq gsk_... or /key nvidia nvapi-... or /key telegram 123456:ABC...[/dim]\n")
+                print_keys_status(agent.workspace)
+            else:
+                prov_or_name, key_val = parts[0], parts[1]
+                canonical, path = save_api_key(prov_or_name, key_val)
+                masked = mask_key(key_val)
+                console.print(f"[bold green]✔ Saved API Key for [/bold green][bold cyan]{canonical}[/bold cyan]: [bold white]{masked}[/bold white]")
+                console.print(f"[dim]Persisted to: {path}[/dim]\n")
+                agent.router.client_groq = None
+                agent.router.client_nvidia = None
     elif cmd == "/test-loop":
         run_test_loop(agent, arg)
     elif cmd.startswith("/approval"):
@@ -508,18 +526,26 @@ def main():
     parser = argparse.ArgumentParser(description="AGX: Antigravity-Style AI Agent with Nvidia NIM and Groq Router")
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
+    parser.add_argument("-w", "--workspace", default=None, help="Path to active workspace directory.")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
     parser.add_argument("-y", "--auto-approve", "--yolo", action="store_true", help="Auto-approve all actions and tool calls without asking.")
     parser.add_argument("--strict", action="store_true", help="Strict mode: require manual confirmation for all tool calls and edits.")
     parser.add_argument("--remote", action="store_true", help="Start directly in on-demand Telegram Remote Control bridge mode.")
     parser.add_argument("--verbose-thought", action="store_true", help="Stream full reasoning/chain-of-thought tokens directly to console.")
     parser.add_argument("--no-auto-compact", action="store_true", help="Disable automatic conversation context compaction.")
+    parser.add_argument("--key", action="append", help="Set API key dynamically on startup (e.g. --key groq=gsk_...)")
 
     args = parser.parse_args()
 
+    if args.key:
+        for item in args.key:
+            if "=" in item:
+                k, v = item.split("=", 1)
+                save_api_key(k, v)
+
     approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
     router = LLMRouter(current_model=args.model)
-    agent = Agent(router=router, approval_mode=approval_mode)
+    agent = Agent(router=router, workspace=args.workspace, approval_mode=approval_mode)
     agent.verbose_thought = args.verbose_thought
     agent.auto_compact = not args.no_auto_compact
 

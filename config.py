@@ -1,6 +1,8 @@
 import os
+import sys
 import json
 from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 # Paths
 BASE_DIR = Path(__file__).resolve().parent
@@ -10,44 +12,258 @@ RULES_FILE = RULES_DIR / "Rules.md"
 HISTORY_FILE = Path.home() / ".agx_history"
 CONFIG_DIR = Path.home() / ".agx"
 LOG_FILE = CONFIG_DIR / "agx.log"
+KEYS_FILE = CONFIG_DIR / "keys.json"
 
 os.makedirs(CONFIG_DIR, exist_ok=True)
 
-def load_api_keys() -> dict:
-    keys = {
-        "NVIDIA_API_KEY": os.environ.get("NVIDIA_API_KEY", ""),
-        "GROQ_API_KEY": os.environ.get("GROQ_API_KEY", ""),
-        "ANTHROPIC_API_KEY": os.environ.get("ANTHROPIC_API_KEY", ""),
-        "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY", "")
-    }
+# Known keys & alias mappings
+KNOWN_KEYS = [
+    "GROQ_API_KEY",
+    "NVIDIA_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "TAVILY_API_KEY",
+    "DEEPSEEK_API_KEY",
+]
 
-    llm_proxy_keys_path = Path.home() / "AppData" / "Local" / "llm-proxy-cli" / "llm-proxy-cli" / "keys.json"
-    if llm_proxy_keys_path.exists():
+ALIAS_MAP = {
+    "groq": "GROQ_API_KEY",
+    "groq_api_key": "GROQ_API_KEY",
+    "nvidia": "NVIDIA_API_KEY",
+    "nvidia_api_key": "NVIDIA_API_KEY",
+    "telegram": "TELEGRAM_BOT_TOKEN",
+    "telegram_bot_token": "TELEGRAM_BOT_TOKEN",
+    "telegram_token": "TELEGRAM_BOT_TOKEN",
+    "openai": "OPENAI_API_KEY",
+    "openai_api_key": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "anthropic_api_key": "ANTHROPIC_API_KEY",
+    "claude": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "gemini_api_key": "GEMINI_API_KEY",
+    "google": "GEMINI_API_KEY",
+    "google_api_key": "GEMINI_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "openrouter_api_key": "OPENROUTER_API_KEY",
+    "tavily": "TAVILY_API_KEY",
+    "tavily_api_key": "TAVILY_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "deepseek_api_key": "DEEPSEEK_API_KEY",
+}
+
+def normalize_key_name(name: str) -> str:
+    """Normalizes provider or environment variable name to canonical uppercase key name."""
+    cleaned = (name or "").strip()
+    lower = cleaned.lower().replace("-", "_")
+    if lower in ALIAS_MAP:
+        return ALIAS_MAP[lower]
+    return cleaned.upper()
+
+def is_valid_key(val: Any) -> bool:
+    """Checks if an API key or token string is non-empty and not a dummy template placeholder."""
+    if not isinstance(val, str):
+        return False
+    v = val.strip()
+    if not v:
+        return False
+    if v.startswith("buraya_") or v.startswith("your_") or v.startswith("placeholder_"):
+        return False
+    return True
+
+def parse_env_file(path: Path) -> Dict[str, str]:
+    """Parses standard KEY=VALUE environment files, stripping comments and quotes."""
+    if not path.is_file():
+        return {}
+    res: Dict[str, str] = {}
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+        for line in content.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip("'\"")
+                if k and v:
+                    canonical = normalize_key_name(k)
+                    res[canonical] = v
+    except Exception:
+        pass
+    return res
+
+def mask_key(val: str) -> str:
+    """Masks secret key for safe terminal display (e.g. gsk_...a1b2)."""
+    if not val:
+        return "[Missing]"
+    s = str(val).strip()
+    if len(s) <= 8:
+        return "***"
+    return f"{s[:4]}...{s[-4:]}"
+
+def get_llm_proxy_keys_paths() -> list:
+    """Returns candidate paths for llm-proxy-cli keys across Windows, Linux, and macOS."""
+    paths = []
+    win_path = Path.home() / "AppData" / "Local" / "llm-proxy-cli" / "llm-proxy-cli" / "keys.json"
+    paths.append(win_path)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        paths.append(Path(xdg) / "llm-proxy-cli" / "keys.json")
+    paths.append(Path.home() / ".config" / "llm-proxy-cli" / "keys.json")
+    return paths
+
+def load_api_keys_with_sources(workspace: Optional[str] = None) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """
+    Multi-tier universal API key resolution across:
+    1. os.environ
+    2. Workspace .env
+    3. AGX repository .env
+    4. User config ~/.agx/keys.json
+    5. User config ~/.agx/.env
+    6. llm-proxy-cli config
+    7. ~/.agx/telegram.json (for Telegram bot token)
+    """
+    resolved_keys: Dict[str, str] = {k: "" for k in KNOWN_KEYS}
+    key_sources: Dict[str, str] = {}
+
+    def _assign(k: str, val: str, source_label: str):
+        canonical = normalize_key_name(k)
+        if is_valid_key(val) and not resolved_keys.get(canonical):
+            resolved_keys[canonical] = val.strip()
+            key_sources[canonical] = source_label
+
+    # Tier 1: os.environ
+    for env_var in KNOWN_KEYS:
+        val = os.environ.get(env_var, "")
+        if is_valid_key(val):
+            _assign(env_var, val, "Environment (os.environ)")
+
+    for alias_raw, canonical in ALIAS_MAP.items():
+        if not resolved_keys.get(canonical):
+            val = os.environ.get(alias_raw.upper(), "")
+            if is_valid_key(val):
+                _assign(canonical, val, "Environment (os.environ)")
+
+    # Tier 2: Workspace .env
+    ws_dir = Path(workspace).resolve() if workspace else Path.cwd().resolve()
+    ws_env = ws_dir / ".env"
+    if ws_env.is_file():
+        parsed = parse_env_file(ws_env)
+        for k, v in parsed.items():
+            _assign(k, v, f"Workspace ({ws_env.name})")
+
+    # Tier 3: AGX repository .env
+    repo_env = BASE_DIR / ".env"
+    if repo_env.is_file() and repo_env != ws_env:
+        parsed = parse_env_file(repo_env)
+        for k, v in parsed.items():
+            _assign(k, v, "AGX Repo (.env)")
+
+    # Tier 4: User config ~/.agx/keys.json
+    if KEYS_FILE.is_file():
         try:
-            with open(llm_proxy_keys_path, "r", encoding="utf-8") as f:
+            with open(KEYS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                for k, v in data.items():
-                    if v and not v.startswith("buraya_"):
-                        keys[k] = v
-                    elif not keys.get(k):
-                        keys[k] = v
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        _assign(k, str(v), "~/.agx/keys.json")
         except Exception:
             pass
 
+    # Tier 5: User config ~/.agx/.env
+    user_env = CONFIG_DIR / ".env"
+    if user_env.is_file():
+        parsed = parse_env_file(user_env)
+        for k, v in parsed.items():
+            _assign(k, v, "~/.agx/.env")
+
+    # Tier 6: llm-proxy-cli keys.json
+    for p in get_llm_proxy_keys_paths():
+        if p.is_file():
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        for k, v in data.items():
+                            _assign(k, str(v), "llm-proxy-cli")
+            except Exception:
+                pass
+            break
+
+    # Tier 7: ~/.agx/telegram.json (for Telegram bot token fallback)
+    tg_config = CONFIG_DIR / "telegram.json"
+    if tg_config.is_file() and not resolved_keys.get("TELEGRAM_BOT_TOKEN"):
+        try:
+            with open(tg_config, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                token = data.get("bot_token", "")
+                if is_valid_key(token):
+                    _assign("TELEGRAM_BOT_TOKEN", str(token), "~/.agx/telegram.json")
+        except Exception:
+            pass
+
+    return resolved_keys, key_sources
+
+def load_api_keys(workspace: Optional[str] = None) -> Dict[str, str]:
+    keys, _ = load_api_keys_with_sources(workspace=workspace)
     return keys
 
-KEYS = load_api_keys()
+# Initialize global KEYS and SOURCES
+KEYS_SOURCES: Dict[str, str] = {}
+KEYS: Dict[str, str] = {}
 
 PROVIDERS = {
     "nvidia": {
         "base_url": "https://integrate.api.nvidia.com/v1",
-        "api_key": KEYS.get("NVIDIA_API_KEY", "")
+        "api_key": ""
     },
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
-        "api_key": KEYS.get("GROQ_API_KEY", "")
+        "api_key": ""
     }
 }
+
+def reload_api_keys(workspace: Optional[str] = None) -> Dict[str, str]:
+    """Reloads API keys from all tiers and refreshes global KEYS and PROVIDERS."""
+    global KEYS, KEYS_SOURCES, PROVIDERS
+    loaded, sources = load_api_keys_with_sources(workspace=workspace)
+    KEYS.clear()
+    KEYS.update(loaded)
+    KEYS_SOURCES.clear()
+    KEYS_SOURCES.update(sources)
+    if "nvidia" in PROVIDERS:
+        PROVIDERS["nvidia"]["api_key"] = KEYS.get("NVIDIA_API_KEY", "")
+    if "groq" in PROVIDERS:
+        PROVIDERS["groq"]["api_key"] = KEYS.get("GROQ_API_KEY", "")
+    return KEYS
+
+def save_api_key(provider_or_key: str, value: str) -> Tuple[str, Path]:
+    """Saves API key to ~/.agx/keys.json, reloads configuration and updates active providers."""
+    canonical = normalize_key_name(provider_or_key)
+    val = value.strip()
+    data: Dict[str, str] = {}
+    if KEYS_FILE.exists():
+        try:
+            with open(KEYS_FILE, "r", encoding="utf-8") as f:
+                parsed = json.load(f)
+                if isinstance(parsed, dict):
+                    data = parsed
+        except Exception:
+            data = {}
+
+    data[canonical] = val
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(KEYS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+    reload_api_keys()
+    return canonical, KEYS_FILE
+
+# Initial load
+reload_api_keys()
 
 VERIFIED_CODING_MODELS = [
     {

@@ -48,6 +48,7 @@ SLASH_COMMAND_DEFS = {
     "/thought": "View full reasoning / chain-of-thought of the latest response",
     "/export": "Export session to Markdown report or PR template (/export, /export pr)",
     "/git": "Execute Git commands directly in workspace (/git status, diff, commit, log)",
+    "/remote-control": "Start on-demand Telegram Remote Control bridge (/remote)",
     "/skills": "List all symlinked Obsidian agent skills",
     "/rules": "View active persistent rules from Obsidian AI-Brain",
     "/sessions": "List saved conversation sessions",
@@ -80,6 +81,8 @@ SLASH_ALIASES = {
     "/res": "/resume",
     "/exp": "/export",
     "/g": "/git",
+    "/remote": "/remote-control",
+    "/rc": "/remote-control",
     "/hi": "/history",
     "/hist": "/history",
     "/cl": "/clear",
@@ -286,6 +289,7 @@ def print_help():
     table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
     table.add_row("/export [pr]", "/exp", "Export session to Markdown report or PR template")
     table.add_row("/git [cmd]", "/g", "Direct Git integration (/git status, diff, commit, log)")
+    table.add_row("/remote-control", "/remote, /rc", "Start on-demand Telegram Remote Control bridge")
     table.add_row("/skills", "/sk", "List all symlinked Obsidian agent skills")
     table.add_row("/rules", "/ru", "View active persistent rules from Obsidian AI-Brain")
     table.add_row("/sessions", "/ses", "List saved conversation sessions")

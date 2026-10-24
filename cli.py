@@ -133,6 +133,9 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         print_export(agent, mode=mode)
     elif cmd == "/git":
         run_git_command(agent.workspace, arg)
+    elif cmd == "/remote-control":
+        from remote import run_remote_bridge
+        run_remote_bridge(agent)
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":
@@ -296,6 +299,7 @@ def main():
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
+    parser.add_argument("--remote", action="store_true", help="Start directly in on-demand Telegram Remote Control bridge mode.")
     parser.add_argument("--verbose-thought", action="store_true", help="Stream full reasoning/chain-of-thought tokens directly to console.")
 
     args = parser.parse_args()
@@ -311,7 +315,10 @@ def main():
         else:
             console.print("[dim]No previous session found to resume; starting fresh session.[/dim]\n")
 
-    if args.prompt:
+    if args.remote:
+        from remote import run_remote_bridge
+        run_remote_bridge(agent)
+    elif args.prompt:
         run_print_mode(agent, args.prompt)
     else:
         run_interactive(agent)

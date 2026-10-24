@@ -11,6 +11,10 @@ from tools import TOOL_SCHEMAS, execute_tool
 from symlinks import get_system_rules, build_skills_summary
 from usage import TRACKER
 
+SESSIONS_DIR = Path.home() / ".agx" / "sessions"
+SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+LATEST_SESSION_FILE = SESSIONS_DIR / "session_latest.jsonl"
+
 def get_project_portfolio_context() -> str:
     """Builds a rich executive context of the user's active codebase and Obsidian roadmaps."""
     return """[ACTIVE USER PROJECTS & ROADMAP]
@@ -31,11 +35,14 @@ Active Core Projects in Sandbox & Workspace:
 """
 
 class Agent:
-    def __init__(self, router: Optional[LLMRouter] = None):
+    def __init__(self, router: Optional[LLMRouter] = None, session_id: Optional[str] = None):
         self.router = router or LLMRouter(current_model=DEFAULT_MODEL)
         self.messages: List[Dict[str, Any]] = []
         self.workspace = os.getcwd()
         self.last_resolved_model: Optional[str] = None
+        self._system_prompt_cache: Optional[str] = None
+        self.session_id = session_id or datetime.now().strftime("session_%Y%m%d_%H%M%S")
+        self.session_file = SESSIONS_DIR / f"{self.session_id}.jsonl"
         self.reset_session()
 
     def get_model_display_name(self) -> str:
@@ -79,7 +86,10 @@ class Agent:
             rem_req = grl.get("remaining_requests", 1000)
             return f"{rem_req} req"
 
-    def build_system_prompt(self) -> str:
+    def build_system_prompt(self, force_refresh: bool = False) -> str:
+        if self._system_prompt_cache and not force_refresh:
+            return self._system_prompt_cache
+
         rules = get_system_rules()
         skills = build_skills_summary()
         portfolio = get_project_portfolio_context()
@@ -132,12 +142,116 @@ Active Workspace: {self.workspace}
 - For numbered lists, ALWAYS use standard plain numbers ("1.", "2.", "3.") or bullets ("- ").
 - NEVER use combining keycap emojis (such as 1️⃣, 2️⃣, 3️⃣) or complex zero-width joiner symbols because they corrupt text rendering on Windows terminal consoles.
 """
+        self._system_prompt_cache = prompt
         return prompt
 
     def reset_session(self):
+        self._system_prompt_cache = None
+        self.session_id = datetime.now().strftime("session_%Y%m%d_%H%M%S")
+        self.session_file = SESSIONS_DIR / f"{self.session_id}.jsonl"
         self.messages = [
             {"role": "system", "content": self.build_system_prompt()}
         ]
+
+    def save_session(self):
+        """Persists all messages of the current session to JSONL files."""
+        try:
+            with open(self.session_file, "w", encoding="utf-8") as f:
+                for m in self.messages:
+                    f.write(json.dumps(m, ensure_ascii=False) + "\n")
+            with open(LATEST_SESSION_FILE, "w", encoding="utf-8") as f:
+                for m in self.messages:
+                    f.write(json.dumps(m, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def load_session(self, session_id: Optional[str] = None) -> int:
+        """
+        Loads a session from disk and restores conversation history.
+        Returns the number of user turns restored.
+        """
+        if session_id:
+            raw_id = session_id.strip()
+            if raw_id.endswith(".jsonl"):
+                target = SESSIONS_DIR / raw_id
+            else:
+                target = SESSIONS_DIR / f"{raw_id}.jsonl"
+            if not target.exists():
+                # Try finding by partial substring
+                candidates = list(SESSIONS_DIR.glob(f"*{raw_id}*.jsonl"))
+                if candidates:
+                    target = candidates[0]
+        else:
+            target = LATEST_SESSION_FILE
+
+        if not target.exists():
+            return 0
+
+        loaded_messages = []
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        loaded_messages.append(json.loads(line))
+
+            if loaded_messages:
+                # Refresh system prompt while preserving conversation context
+                if loaded_messages[0].get("role") == "system":
+                    loaded_messages[0]["content"] = self.build_system_prompt(force_refresh=True)
+                else:
+                    loaded_messages.insert(0, {"role": "system", "content": self.build_system_prompt(force_refresh=True)})
+
+                self.messages = loaded_messages
+                if target != LATEST_SESSION_FILE:
+                    self.session_id = target.stem
+                    self.session_file = target
+                else:
+                    # Keep latest file as active, or generate new id if desired
+                    self.session_file = target
+
+                user_turns = sum(1 for m in self.messages if m.get("role") == "user")
+                return user_turns
+        except Exception:
+            return 0
+        return 0
+
+    @staticmethod
+    def list_saved_sessions() -> List[Dict[str, Any]]:
+        """Scans ~/.agx/sessions/ and returns metadata for saved sessions."""
+        sessions = []
+        if not SESSIONS_DIR.exists():
+            return sessions
+
+        for p in SESSIONS_DIR.glob("session_*.jsonl"):
+            if p.name == "session_latest.jsonl":
+                continue
+            try:
+                mtime = p.stat().st_mtime
+                date_str = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+                user_turns = 0
+                preview = ""
+                with open(p, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            data = json.loads(line)
+                            if data.get("role") == "user":
+                                user_turns += 1
+                                if not preview:
+                                    preview = data.get("content", "").replace("\n", " ").strip()[:65]
+                if user_turns > 0:
+                    sessions.append({
+                        "id": p.stem,
+                        "mtime": mtime,
+                        "date": date_str,
+                        "turns": user_turns,
+                        "preview": preview or "[No user query text]"
+                    })
+            except Exception:
+                pass
+        sessions.sort(key=lambda s: s["mtime"], reverse=True)
+        return sessions
 
     def add_user_message(self, text: str):
         self.messages.append({"role": "user", "content": text})
@@ -236,4 +350,5 @@ Active Workspace: {self.workspace}
                 break
 
         duration = time.time() - t0
+        self.save_session()
         return final_answer, resolved_model, duration, total_tokens

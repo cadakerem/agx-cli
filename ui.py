@@ -16,6 +16,7 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.styles import Style
 from prompt_toolkit.filters import to_filter
@@ -33,29 +34,79 @@ if hasattr(sys.stderr, 'reconfigure'):
 
 console = Console(color_system="auto", legacy_windows=False)
 
-SLASH_COMMANDS = [
-    "/help",
-    "/usage",
-    "/model",
-    "/models",
-    "/skills",
-    "/rules",
-    "/clear",
-    "/exit",
-    "/quit"
-]
+SLASH_COMMAND_DEFS = {
+    "/help": "Show commands and help table",
+    "/usage": "View live Groq & Nvidia API quota and limits",
+    "/model": "Switch or inspect active model (/model <id>)",
+    "/models": "List verified elite coding models table",
+    "/skills": "List all symlinked Obsidian agent skills",
+    "/rules": "View active persistent rules from Obsidian AI-Brain",
+    "/sessions": "List saved conversation sessions",
+    "/resume": "Resume previous session conversation",
+    "/history": "View recent exchanges in current session",
+    "/clear": "Clear screen and start a fresh session",
+    "/exit": "Exit AGX session",
+    "/quit": "Exit AGX session",
+}
+SLASH_COMMANDS = list(SLASH_COMMAND_DEFS.keys())
+
+SLASH_ALIASES = {
+    "/mo": "/model",
+    "/mod": "/model",
+    "/mods": "/models",
+    "/usa": "/usage",
+    "/us": "/usage",
+    "/sk": "/skills",
+    "/skill": "/skills",
+    "/ru": "/rules",
+    "/rule": "/rules",
+    "/ses": "/sessions",
+    "/session": "/sessions",
+    "/res": "/resume",
+    "/hi": "/history",
+    "/hist": "/history",
+    "/cl": "/clear",
+    "/cls": "/clear",
+    "/ex": "/exit",
+    "/qu": "/exit",
+    "/q": "/exit",
+    "/he": "/help",
+    "/h": "/help",
+}
 
 class SlashCompleter(Completer):
     """
-    Only activates when the user explicitly starts typing with '/'.
-    Never pops up during normal chat or code entry.
+    Activates when user types '/'.
+    Provides metadata descriptions, fuzzy prefix matching,
+    and autocompletes model IDs after '/model ' or '/mo '.
     """
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
-        if text.startswith("/"):
-            for cmd in SLASH_COMMANDS:
-                if cmd.startswith(text.lower()):
-                    yield Completion(cmd, start_position=-len(text))
+        if not text.startswith("/"):
+            return
+
+        # Model completion when typing /model or /mo
+        if text.lower().startswith("/model ") or text.lower().startswith("/mo "):
+            parts = text.split(maxsplit=1)
+            arg = parts[1] if len(parts) > 1 else ""
+            model_candidates = [
+                ("auto", "Smart dynamic router (Nvidia 550B & Groq 120B)"),
+                ("openai/gpt-oss-120b", "Groq LPU 120B (Ultra-fast reasoning)"),
+                ("nvidia/nemotron-3-ultra-550b-a55b", "Nvidia NIM 550B (Heavy coding & reasoning)"),
+                ("qwen/qwen3.8-27b", "Groq LPU 27B (Instant refactor & synthesis)"),
+                ("nvidia/nemotron-3-nano-omni-30b-a30b", "Nvidia NIM 30B (Lightweight logic)"),
+            ]
+            for m_id, desc in model_candidates:
+                if m_id.lower().startswith(arg.lower()):
+                    yield Completion(m_id, start_position=-len(arg), display=m_id, display_meta=desc)
+            return
+
+        # Slash command completion
+        if " " not in text:
+            typed = text.lower()
+            for cmd, desc in SLASH_COMMAND_DEFS.items():
+                if cmd.startswith(typed):
+                    yield Completion(cmd, start_position=-len(text), display=cmd, display_meta=desc)
 
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
@@ -64,16 +115,62 @@ def print_banner(active_model: str, workspace: str):
 def print_help():
     table = Table(title="[bold cyan]Antigravity-X Slash Commands[/bold cyan]", box=ROUNDED, border_style="cyan")
     table.add_column("Command", style="bold yellow", width=18)
+    table.add_column("Aliases", style="dim", width=14)
     table.add_column("Description", style="white")
     
-    table.add_row("/help", "Show this help table")
-    table.add_row("/usage", "View live Groq & Nvidia API rate limits, tokens, and daily quota")
-    table.add_row("/models", "List verified elite coding models (Strictly NO 'tırt' models)")
-    table.add_row("/model <id>", "Switch active model (e.g. /model auto, /model openai/gpt-oss-120b)")
-    table.add_row("/skills", "List all symlinked Obsidian agent skills")
-    table.add_row("/rules", "View active persistent rules from Obsidian AI-Brain")
-    table.add_row("/clear", "Clear terminal screen and reset conversation history")
-    table.add_row("/exit, /quit", "Exit AGX session")
+    table.add_row("/help", "/h", "Show this help table")
+    table.add_row("/usage", "/usa, /us", "View live Groq & Nvidia API quota and limits")
+    table.add_row("/models", "/mods", "List verified elite coding models table")
+    table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
+    table.add_row("/skills", "/sk", "List all symlinked Obsidian agent skills")
+    table.add_row("/rules", "/ru", "View active persistent rules from Obsidian AI-Brain")
+    table.add_row("/sessions", "/ses", "List saved conversation sessions")
+    table.add_row("/resume [id]", "/res", "Resume previous session (or start with agx --resume)")
+    table.add_row("/history", "/hi", "View recent exchanges in current session")
+    table.add_row("/clear", "/cls", "Clear terminal screen and start fresh session")
+    table.add_row("/exit, /quit", "/q, /ex", "Exit AGX session")
+    console.print(table)
+
+def print_sessions(agent):
+    sessions = agent.list_saved_sessions()
+    if not sessions:
+        console.print("[dim]No saved sessions found in ~/.agx/sessions/.[/dim]")
+        return
+
+    table = Table(title="[bold cyan]Saved AGX Sessions (Persistence)[/bold cyan]", box=ROUNDED, border_style="cyan")
+    table.add_column("Session ID", style="bold yellow")
+    table.add_column("Last Modified", style="magenta")
+    table.add_column("Turns", justify="right", style="green")
+    table.add_column("First Query Preview", style="white")
+
+    for s in sessions[:10]:
+        is_current = (s["id"] == agent.session_id)
+        id_str = f"● {s['id']}" if is_current else s["id"]
+        table.add_row(
+            id_str,
+            s["date"],
+            str(s["turns"]),
+            s["preview"]
+        )
+    console.print(table)
+    console.print("[dim]Tip: Use '/resume <session_id>' to switch, or start agx with 'agx --resume' / 'agx -r'.[/dim]")
+
+def print_history(agent, max_turns: int = 5):
+    user_turns = [m for m in agent.messages if m.get("role") in ["user", "assistant"]]
+    if not user_turns:
+        console.print("[dim]No conversation history in current session.[/dim]")
+        return
+
+    table = Table(title=f"[bold green]Current Session History ({agent.session_id})[/bold green]", box=ROUNDED, border_style="green")
+    table.add_column("Role", width=12, style="bold")
+    table.add_column("Message Preview", style="white")
+
+    for m in user_turns[-(max_turns * 2):]:
+        role = m.get("role", "")
+        role_styled = "[cyan]User[/cyan]" if role == "user" else "[magenta]Assistant[/magenta]"
+        raw_content = m.get("content") or ""
+        first_lines = " ".join([l.strip() for l in raw_content.splitlines() if l.strip()])[:90]
+        table.add_row(role_styled, first_lines or "[tool call / execution]")
     console.print(table)
 
 def print_models(current_model: str):
@@ -346,10 +443,35 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
         "bottom-toolbar": "noreverse bg:default fg:default",
         "bottom-toolbar.text": "noreverse bg:default fg:default",
     })
+
+    kb = KeyBindings()
+
+    @kb.add('enter')
+    def on_enter(event):
+        b = event.current_buffer
+        # 1. If an autocomplete suggestion dropdown is active, auto-accept the top/current completion
+        if b.complete_state and b.complete_state.completions:
+            comp = b.complete_state.current_completion or b.complete_state.completions[0]
+            b.apply_completion(comp)
+        # 2. Or if buffer starts with '/' without space (e.g. user typed /mo or /usa directly)
+        elif b.text.startswith('/') and ' ' not in b.text:
+            typed = b.text.lower()
+            if typed in SLASH_ALIASES:
+                b.text = SLASH_ALIASES[typed]
+                b.cursor_position = len(b.text)
+            else:
+                matches = [cmd for cmd in SLASH_COMMANDS if cmd.startswith(typed)]
+                if matches:
+                    b.text = matches[0]
+                    b.cursor_position = len(b.text)
+        b.validate_and_handle()
+
     session = PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
         completer=SlashCompleter(),
+        key_bindings=kb,
+        complete_while_typing=True,
         bottom_toolbar=get_bottom_toolbar,
         reserve_space_for_menu=0,
         style=style

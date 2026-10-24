@@ -15,8 +15,12 @@ from ui import (
     print_models,
     print_skills,
     print_rules,
+    print_sessions,
+    print_history,
     create_prompt_session,
     UIStreamHandler,
+    SLASH_COMMANDS,
+    SLASH_ALIASES,
     console
 )
 
@@ -49,8 +53,17 @@ def make_toolbar(agent: Agent):
 def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     """Returns True if the command handled was /exit or /quit."""
     cmd_parts = cmd_str.split(maxsplit=1)
-    cmd = cmd_parts[0].lower()
+    raw_cmd = cmd_parts[0].lower()
     arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
+
+    # Resolve aliases and fuzzy prefixes
+    cmd = SLASH_ALIASES.get(raw_cmd)
+    if not cmd:
+        if raw_cmd in SLASH_COMMANDS:
+            cmd = raw_cmd
+        else:
+            matches = [c for c in SLASH_COMMANDS if c.startswith(raw_cmd)]
+            cmd = matches[0] if matches else raw_cmd
 
     if cmd in ["/exit", "/quit"]:
         console.print("[dim]Exiting AGX. Goodbye![/dim]")
@@ -65,20 +78,42 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         if not arg:
             console.print(f"[yellow]Current routing mode:[/yellow] {agent.router.current_model}")
         else:
-            agent.router.set_model(arg)
-            agent.last_resolved_model = arg if arg != "auto" else None
-            console.print(f"[green]Active model set to:[/green] {arg}")
+            model_arg = arg
+            arg_lower = arg.lower()
+            if "550b" in arg_lower or "nemotron-3-ultra" in arg_lower:
+                model_arg = "nvidia/nemotron-3-ultra-550b-a55b"
+            elif "120b" in arg_lower or "gpt" in arg_lower:
+                model_arg = "openai/gpt-oss-120b"
+            elif "qwen" in arg_lower or "27b" in arg_lower:
+                model_arg = "qwen/qwen3.8-27b"
+            elif "30b" in arg_lower or "nano" in arg_lower:
+                model_arg = "nvidia/nemotron-3-nano-omni-30b-a30b"
+
+            agent.router.set_model(model_arg)
+            agent.last_resolved_model = model_arg if model_arg != "auto" else None
+            console.print(f"[green]Active model set to:[/green] {model_arg}")
     elif cmd == "/skills":
         print_skills()
     elif cmd == "/rules":
         print_rules()
+    elif cmd == "/sessions":
+        print_sessions(agent)
+    elif cmd == "/resume":
+        target = arg if arg else None
+        restored = agent.load_session(session_id=target)
+        if restored > 0:
+            console.print(f"[green]Resumed session '{agent.session_id}' with {restored} previous user turns.[/green]\n")
+        else:
+            console.print("[yellow]No previous session found to resume.[/yellow]\n")
+    elif cmd == "/history":
+        print_history(agent)
     elif cmd == "/clear":
         console.clear()
         agent.reset_session()
         print_banner(agent.router.current_model, agent.workspace)
         console.print("[green]Session reset and screen cleared.[/green]\n")
     else:
-        console.print(f"[red]Unknown slash command: {cmd}[/red]. Type /help for available commands.")
+        console.print(f"[red]Unknown slash command: {raw_cmd}[/red]. Type /help for available commands.")
     return False
 
 def run_interactive(agent: Agent):
@@ -158,11 +193,19 @@ def main():
     parser = argparse.ArgumentParser(description="AGX: Antigravity-Style AI Agent with Nvidia NIM and Groq Router")
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
+    parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
 
     args = parser.parse_args()
 
     router = LLMRouter(current_model=args.model)
     agent = Agent(router=router)
+
+    if args.resume:
+        restored = agent.load_session()
+        if restored > 0:
+            console.print(f"[bold green]● Resumed previous session[/bold green] [dim]({agent.session_id} • {restored} turns restored)[/dim]\n")
+        else:
+            console.print("[dim]No previous session found to resume; starting fresh session.[/dim]\n")
 
     if args.prompt:
         run_print_mode(agent, args.prompt)

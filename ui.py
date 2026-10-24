@@ -743,21 +743,68 @@ def interactive_select(
     console.print(f"\n[bold cyan]❯ {title}[/bold cyan] [dim](Use ↑/↓ to navigate, Enter to select, Esc to cancel)[/dim]\n")
 
     def format_line(idx: int) -> str:
+        cols = shutil.get_terminal_size().columns
         opt = options[idx]
         is_cur = (idx == selected)
         is_active = (opt.get("id") == current_id)
-        active_tag = " \033[32m[ACTIVE]\033[0m" if is_active else ""
+        active_tag = " [ACTIVE]" if is_active else ""
         num_str = f"[{idx+1}] "
-        label = opt.get("label") or opt.get("name") or opt.get("id")
-        desc = opt.get("desc", "")
-        desc_str = f" \033[90m- {desc}\033[0m" if desc else ""
-        badge = opt.get("params") or opt.get("badge") or ""
-        badge_str = f" \033[33m({badge})\033[0m" if badge else ""
+        label = str(opt.get("label") or opt.get("name") or opt.get("id") or "")
+        badge = str(opt.get("params") or opt.get("badge") or "")
+        badge_str = f" ({badge})" if badge else ""
+        desc = str(opt.get("desc") or "")
+
+        prefix = "  ❯ " if is_cur else "    "
+        base_left = f"{prefix}{num_str}{label}{active_tag}{badge_str}"
+
+        # Strictly clamp the visible line length to prevent terminal auto-wrap
+        max_line_len = max(20, cols - 3)
+
+        if len(base_left) > max_line_len:
+            base_left = base_left[:max_line_len - 3] + "..."
+            desc_part = ""
+        else:
+            avail_for_desc = max_line_len - len(base_left) - 3
+            if desc and avail_for_desc >= 10:
+                if len(desc) > avail_for_desc:
+                    desc_part = f" - {desc[:avail_for_desc - 3]}..."
+                else:
+                    desc_part = f" - {desc}"
+            else:
+                desc_part = ""
 
         if is_cur:
-            return f"\033[1;36m  ❯ {num_str}{label}{active_tag}{badge_str}\033[0m{desc_str}"
+            left_ansi = f"\033[1;36m{prefix}{num_str}{label}\033[0m"
+            if is_active:
+                left_ansi += " \033[1;32m[ACTIVE]\033[0m"
+            if badge:
+                left_ansi += f" \033[33m({badge})\033[0m"
         else:
-            return f"\033[37m    {num_str}{label}{active_tag}{badge_str}\033[0m{desc_str}"
+            left_ansi = f"\033[37m{prefix}{num_str}{label}\033[0m"
+            if is_active:
+                left_ansi += " \033[32m[ACTIVE]\033[0m"
+            if badge:
+                left_ansi += f" \033[33m({badge})\033[0m"
+
+        desc_ansi = f"\033[90m{desc_part}\033[0m" if desc_part else ""
+        return f"{left_ansi}{desc_ansi}"
+
+    def clean_exit(selected_idx: Optional[int]) -> Optional[Dict[str, Any]]:
+        # Move back to start of menu list and erase all n lines cleanly
+        sys.stdout.write(f"\033[{n}A")
+        for _ in range(n):
+            sys.stdout.write("\r\033[2K\n")
+        sys.stdout.write(f"\033[{n}A")
+        if selected_idx is not None and 0 <= selected_idx < n:
+            chosen = options[selected_idx]
+            chosen_label = chosen.get("label") or chosen.get("name") or chosen.get("id")
+            sys.stdout.write(f"\r\033[2K\033[1;32m  ✔ {chosen_label}\033[0m\n\n")
+            sys.stdout.flush()
+            return chosen
+        else:
+            sys.stdout.write("\r\033[2K\033[90m  Selection cancelled.\033[0m\n\n")
+            sys.stdout.flush()
+            return None
 
     # Hide cursor
     sys.stdout.write("\033[?25l")
@@ -779,38 +826,13 @@ def interactive_select(
             elif key == "end":
                 selected = n - 1
             elif key == "enter":
-                sys.stdout.write(f"\033[{n}A")
-                for i in range(n):
-                    sys.stdout.write("\r\033[2K")
-                    if i == selected:
-                        chosen_label = options[i].get("label") or options[i].get("name") or options[i].get("id")
-                        sys.stdout.write(f"\033[1;32m  ✔ {chosen_label}\033[0m\n")
-                    else:
-                        sys.stdout.write("\n")
-                sys.stdout.flush()
-                return options[selected]
+                return clean_exit(selected)
             elif key in ("escape", "interrupt", "q"):
-                sys.stdout.write(f"\033[{n}A")
-                for i in range(n):
-                    sys.stdout.write("\r\033[2K\n")
-                sys.stdout.write(f"\033[{n}A")
-                sys.stdout.flush()
-                console.print("[dim]Selection cancelled.[/dim]\n")
-                return None
+                return clean_exit(None)
             elif key.isdigit():
                 val = int(key) - 1
                 if 0 <= val < n:
-                    selected = val
-                    sys.stdout.write(f"\033[{n}A")
-                    for i in range(n):
-                        sys.stdout.write("\r\033[2K")
-                        if i == selected:
-                            chosen_label = options[i].get("label") or options[i].get("name") or options[i].get("id")
-                            sys.stdout.write(f"\033[1;32m  ✔ {chosen_label}\033[0m\n")
-                        else:
-                            sys.stdout.write("\n")
-                    sys.stdout.flush()
-                    return options[selected]
+                    return clean_exit(val)
 
             # Redraw lines
             sys.stdout.write(f"\033[{n}A")

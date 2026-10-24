@@ -113,5 +113,19 @@ class TestApprovalModes(unittest.TestCase):
         handle_slash_command("/approval strict", agent)
         self.assertEqual(agent.approval_mode, "strict")
 
+    def test_toolbar_approval_mode_display(self):
+        from cli import make_toolbar
+        agent = Agent(approval_mode="smart")
+        tb = make_toolbar(agent)()
+        self.assertIn("Safe", tb.value)
+
+        agent.approval_mode = "auto"
+        tb_auto = make_toolbar(agent)()
+        self.assertIn("Auto-Approve", tb_auto.value)
+
+        agent.approval_mode = "strict"
+        tb_strict = make_toolbar(agent)()
+        self.assertIn("Strict", tb_strict.value)
+
 if __name__ == "__main__":
     unittest.main()

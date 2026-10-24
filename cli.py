@@ -48,15 +48,19 @@ def make_toolbar(agent: Agent):
             remote_tag = ' · <style fg="#00ffff"><b>[REMOTE ON]</b></style>' if is_remote_active else ""
             raw_remote = " · [REMOTE ON]" if is_remote_active else ""
 
-            appr_tag = ""
-            raw_appr = ""
             appr_mode = getattr(agent, "approval_mode", "smart")
-            if appr_mode in ["auto", "yolo"]:
-                appr_tag = ' · <style fg="#50fa7b"><b>[YOLO]</b></style>'
-                raw_appr = " · [YOLO]"
+            if appr_mode in ["auto", "yolo", "accept-all", "all"]:
+                appr_label = "Auto-Approve"
+                appr_style = "#50fa7b"
             elif appr_mode == "strict":
-                appr_tag = ' · <style fg="#ff5555"><b>[STRICT]</b></style>'
-                raw_appr = " · [STRICT]"
+                appr_label = "Strict"
+                appr_style = "#ff5555"
+            else:
+                appr_label = "Safe"
+                appr_style = "#8be9fd"
+
+            raw_appr = f" · {appr_label}"
+            appr_tag = f'<style fg="#555555"> · </style><style fg="{appr_style}"><b>{appr_label}</b></style>'
 
             raw_status = f"{mode_label} · {model_label} · {quota_label}{raw_appr}{raw_remote}"
             padding = max(0, cols - len(raw_status) - 4)

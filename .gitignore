@@ -1,0 +1,6 @@
+# Ignore symlinks / junctions to Obsidian
+skills/
+rules/
+__pycache__/
+*.pyc
+.agx/

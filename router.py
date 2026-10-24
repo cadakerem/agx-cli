@@ -81,7 +81,8 @@ class LLMRouter:
         on_content: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
-        on_tool_delta: Optional[Callable[[str, str, str], None]] = None
+        on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
+        model_override: Optional[str] = None
     ) -> Tuple[str, str, List[Dict[str, Any]], str]:
         last_user_prompt = ""
         for m in reversed(messages):
@@ -89,19 +90,31 @@ class LLMRouter:
                 last_user_prompt = m.get("content", "")
                 break
 
-        if self.current_model == "auto":
+        if model_override:
+            primary_model = model_override
+            route_reason = f"Explicit Override ({model_override})"
+            if on_route_selected:
+                on_route_selected(primary_model, route_reason)
+            # When model_override is set (e.g. Sub-Agent), only allow free Groq fallback to protect Nvidia credits
+            candidate_models = [primary_model]
+            if "openai/gpt-oss-120b" not in candidate_models:
+                candidate_models.append("openai/gpt-oss-120b")
+        elif self.current_model == "auto":
             primary_model, route_reason = classify_intent(last_user_prompt)
             if on_route_selected:
                 on_route_selected(primary_model, route_reason)
+            candidate_models = [primary_model]
+            for m in VERIFIED_CODING_MODELS:
+                if m["id"] not in candidate_models:
+                    candidate_models.append(m["id"])
         else:
             primary_model = self.current_model
             if on_route_selected:
                 on_route_selected(primary_model, f"Manual Pin ({primary_model})")
-
-        candidate_models = [primary_model]
-        for m in VERIFIED_CODING_MODELS:
-            if m["id"] not in candidate_models:
-                candidate_models.append(m["id"])
+            candidate_models = [primary_model]
+            for m in VERIFIED_CODING_MODELS:
+                if m["id"] not in candidate_models:
+                    candidate_models.append(m["id"])
 
         last_error = None
         for model_id in candidate_models:

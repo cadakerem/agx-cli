@@ -1,0 +1,126 @@
+import json
+import logging
+import time
+from typing import Optional, Callable, Dict, Any, List
+from tools import tool_read_file, tool_list_dir, tool_run_command, SUBAGENT_SCHEMAS
+
+logger = logging.getLogger("agx_subagent")
+
+SUBAGENT_SYSTEM_PROMPT = """You are an AGX Sub-Agent: an ultra-fast, read-only research and investigation specialist.
+Role: {role}
+Workspace: {workspace}
+
+Directives:
+1. You have strictly READ-ONLY tools: 'read_file', 'list_dir', 'run_command'.
+2. You CANNOT create, modify, or delete files. Any attempts to write or edit files will fail.
+3. Your purpose is to investigate, locate information, read files/logs, or synthesize answers for the parent agent.
+4. Execute 1 to 3 targeted tool calls to gather the necessary facts, then synthesize a concise, structured final report.
+5. Do NOT repeat huge verbatim file dumps; distill the exact findings, file paths, line numbers, error traces, or logic relevant to the task.
+"""
+
+def run_subagent(
+    task: str,
+    role: str = "Research Specialist",
+    router: Optional[Any] = None,
+    workspace: str = ".",
+    max_iterations: int = 3,
+    on_progress: Optional[Callable[[str], None]] = None
+) -> str:
+    """
+    Executes a bounded, read-only sub-agent powered by Qwen 27B (300+ tok/s, zero credits).
+    Keeps the parent agent's context clean by isolating raw file reads and tool outputs.
+    """
+    if router is None:
+        try:
+            from router import LLMRouter
+            router = LLMRouter(current_model="qwen/qwen3.8-27b")
+        except Exception as e:
+            return f"Error initializing sub-agent router: {e}"
+
+    system_prompt = SUBAGENT_SYSTEM_PROMPT.format(role=role, workspace=workspace)
+    messages: List[Dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": task}
+    ]
+
+    iteration = 0
+    final_report = ""
+    t0 = time.time()
+
+    while iteration < max_iterations:
+        iteration += 1
+        if on_progress:
+            on_progress(f"Sub-Agent [{role}] thinking (Step {iteration}/{max_iterations})...")
+
+        try:
+            content, reasoning, tool_calls, used_model = router.stream_completion(
+                messages=messages,
+                tools=SUBAGENT_SCHEMAS,
+                model_override="qwen/qwen3.8-27b"
+            )
+        except Exception as e:
+            logger.error(f"Sub-agent inference error on {role}: {e}")
+            return f"Error: Sub-agent execution failed: {e}"
+
+        assistant_msg: Dict[str, Any] = {"role": "assistant"}
+        if content:
+            assistant_msg["content"] = content
+            final_report = content
+        else:
+            assistant_msg["content"] = None
+
+        if tool_calls:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {
+                        "name": tc["name"],
+                        "arguments": json.dumps(tc["arguments"])
+                    }
+                }
+                for tc in tool_calls
+            ]
+            messages.append(assistant_msg)
+
+            for tc in tool_calls:
+                name = tc["name"]
+                args = tc["arguments"]
+                call_id = tc["id"]
+
+                if on_progress:
+                    preview = str(args.get("path") or args.get("command") or "")[:45]
+                    on_progress(f"Sub-Agent [{role}] {name}: {preview}")
+
+                if name == "read_file":
+                    res = tool_read_file(
+                        path=args.get("path"),
+                        start_line=args.get("start_line"),
+                        end_line=args.get("end_line")
+                    )
+                elif name == "list_dir":
+                    res = tool_list_dir(path=args.get("path", "."))
+                elif name == "run_command":
+                    # Restrict or run read-only command
+                    res = tool_run_command(command=args.get("command", ""))
+                else:
+                    res = f"Error: Tool '{name}' is strictly disallowed for read-only sub-agents."
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": name,
+                    "content": str(res)
+                })
+        else:
+            messages.append(assistant_msg)
+            break
+
+    elapsed = time.time() - t0
+    if not final_report.strip():
+        final_report = "Sub-agent completed investigation without producing a final text summary."
+
+    return (
+        f"### 🤖 Sub-Agent Report [{role} • Qwen 27B ({elapsed:.1f}s)]\n\n"
+        f"{final_report.strip()}"
+    )

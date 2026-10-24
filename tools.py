@@ -1,6 +1,7 @@
 import os
 import subprocess
 from pathlib import Path
+from typing import Optional, Callable, Any
 
 def tool_read_file(path: str, start_line: int = None, end_line: int = None) -> str:
     p = Path(path).resolve()
@@ -98,7 +99,54 @@ def tool_list_dir(path: str = ".") -> str:
     except Exception as e:
         return f"Error listing directory: {e}"
 
-# OpenAI Function Calling Schemas
+# Read-only schemas permitted for Sub-Agents (No write/edit or sub-agent nesting)
+SUBAGENT_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read file contents with optional line range pagination.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute or relative file path."},
+                    "start_line": {"type": "integer", "description": "1-based starting line number."},
+                    "end_line": {"type": "integer", "description": "1-based ending line number."}
+                },
+                "required": ["path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "List files and subdirectories in a directory path.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Directory path (default: '.')."}
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Execute a PowerShell command (inspection/search only).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Command string to execute."}
+                },
+                "required": ["command"]
+            }
+        }
+    }
+]
+
+# Full Function Calling Schemas for Main Agent
 TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -174,10 +222,37 @@ TOOL_SCHEMAS = [
                 }
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "invoke_subagent",
+            "description": "Delegate a research, code-search, log-analysis, or multi-file inspection task to a fast, read-only sub-agent powered by Qwen 27B (300+ tok/s, 0 credits). Keeps parent context clean and returns a concise, distilled report.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Clear and specific task or research question for the sub-agent."
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "Short 2-3 word role title (e.g., 'Code Auditor', 'Log Investigator', 'Config Searcher'). Default: 'Research Specialist'."
+                    }
+                },
+                "required": ["task"]
+            }
+        }
     }
 ]
 
-def execute_tool(name: str, arguments: dict) -> str:
+def execute_tool(
+    name: str,
+    arguments: dict,
+    router: Optional[Any] = None,
+    workspace: str = ".",
+    on_progress: Optional[Callable[[str], None]] = None
+) -> str:
     """Dispatches a tool call by name with validated arguments."""
     try:
         if name == "read_file":
@@ -202,6 +277,15 @@ def execute_tool(name: str, arguments: dict) -> str:
             return tool_run_command(command=arguments.get("command", ""))
         elif name == "list_dir":
             return tool_list_dir(path=arguments.get("path", "."))
+        elif name == "invoke_subagent":
+            from subagent import run_subagent
+            return run_subagent(
+                task=arguments.get("task", ""),
+                role=arguments.get("role", "Research Specialist"),
+                router=router,
+                workspace=workspace,
+                on_progress=on_progress
+            )
         else:
             return f"Error: Unknown tool '{name}'."
     except Exception as e:

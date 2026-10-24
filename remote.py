@@ -527,11 +527,16 @@ class TelegramRemoteBridge:
                     "write_file": "📝",
                     "edit_file": "🔨",
                     "run_command": "⚡",
-                    "list_dir": "📂"
+                    "list_dir": "📂",
+                    "invoke_subagent": "🤖"
                 }
                 icon = icon_map.get(name, "⚙️")
                 raw_target = str(args.get("path") or args.get("command") or "")
-                if name == "run_command":
+                if name == "invoke_subagent":
+                    role = args.get("role", "Worker")
+                    task_str = args.get("task", "")[:35]
+                    target = f"[{role}] {task_str}..."
+                elif name == "run_command":
                     target = raw_target[:55] + ("..." if len(raw_target) > 55 else "")
                 elif raw_target:
                     target = os.path.basename(raw_target) or raw_target[:45]
@@ -554,6 +559,8 @@ class TelegramRemoteBridge:
                     self.client.send_message(chat_id, f"{status_icon} *Çıktı*: `{first_line[:80]}`")
                 elif name in ["write_file", "edit_file"]:
                     self.client.send_message(chat_id, f"✔ *Kaydedildi*")
+                elif name == "invoke_subagent":
+                    self.client.send_message(chat_id, f"✔ *Sub-Agent Raporu Teslim Edildi*")
 
             def on_attached(files: List[str]):
                 handler.on_attached_files(files)

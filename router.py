@@ -13,21 +13,29 @@ file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
 file_handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s"))
 logger.addHandler(file_handler)
 
-CODING_PATTERNS = [
-    r"(kod|yaz|refactor|debug|hata|fix|bug|test|fonksiyon|function|class|method)",
-    r"(script|def\s+|import\s+|dosya|file|read_file|write_file|edit_file|run_command|list_dir|listele|dizin)",
-    r"(algoritma|algorithm|database|veritaban|sql|query|api|endpoint|architecture|mimari)",
-    r"(regex|powershell|bash|sh|cmd|curl|npm|pip|pnpm|cargo|git|commit|pull|push)",
-    r"(haf[iı]za|proje|plan|ne yapabiliriz|neler yapabiliriz|incele|bak|yol haritas|roadmap|durum|analiz|strateji|öneri|kbkfinbot|quant|trade|bot)",
-    r"```",
-    r"(\{|\}|\=\>|===|!==|def\s+\w+\(|class\s+\w+:)"
+# Precise heavy-coding patterns that genuinely warrant Nvidia 550B reasoning & credits.
+# Normal conversation, light questions, status checks, and prompts stay on Groq 120B (free, 250+ tok/s).
+HEAVY_CODING_PATTERNS = [
+    r'```',
+    r'\b(def\s+\w+\(|class\s+\w+[\(:]|from\s+\w+\s+import|import\s+\w+)',
+    r'\b(kod yaz|kodunu yaz|kodla|script yaz|scripti yaz|fonksiyon yaz|class yaz)\b',
+    r'\b(refactor|refactoring|optimize et|optimizasyon yap)\b',
+    r'\b(stacktrace|traceback|segmentation fault|core dump)\b',
+    r'\b(dosyayı düzenle|dosyaya yaz|dosyayı değiştir|dosya oluştur)\b',
+    r'\b(derin mimari|sistem mimarisi planla|algoritma tasarla)\b',
+    r'\b(write_file|edit_file)\b',
+    r'\b[\w\-_]+\.(py|js|ts|tsx|jsx|rs|go|cs|cpp|c|html|css|json)\b.*?\b(yaz|oluştur|ekle|düzenle|refactor|düzelt)\b'
 ]
 
 def classify_intent(prompt: str) -> Tuple[str, str]:
-    prompt_lower = prompt.lower()
-    for pat in CODING_PATTERNS:
+    prompt_lower = prompt.lower().strip()
+
+    # Check heavy coding patterns
+    for pat in HEAVY_CODING_PATTERNS:
         if re.search(pat, prompt_lower):
-            return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Coding / Tools (Nvidia 550B)"
+            return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Coding & Architecture (Nvidia 550B)"
+
+    # Default to Groq 120B LPU: ultra-fast (250+ tok/s), free, high-IQ reasoning, zero Nvidia credits
     return "openai/gpt-oss-120b", "Fast Chat & Reasoning (Groq 120B LPU)"
 
 class RouterError(Exception):

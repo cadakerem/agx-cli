@@ -153,10 +153,10 @@ class Agent:
         self.reset_session(session_id=session_id)
 
     def get_model_display_name(self) -> str:
-        if self.router.current_model != "auto":
-            model_id = self.router.current_model
+        if self.router.current_model == "auto":
+            return "auto (Groq 120B LPU)"
         else:
-            model_id = self.last_resolved_model or "openai/gpt-oss-120b"
+            model_id = self.router.current_model
 
         model_lower = model_id.lower()
         if "550b" in model_lower or "nemotron-3-ultra" in model_lower:
@@ -175,19 +175,16 @@ class Agent:
             return f"Groq ({short})"
 
     def get_quota_display(self) -> str:
-        if self.router.current_model != "auto":
-            active_model = self.router.current_model
-        else:
-            active_model = self.last_resolved_model or "openai/gpt-oss-120b"
+        nvc = TRACKER.data.get("nvidia_credits", {})
+        rem_cred = nvc.get("remaining_credits", 1000)
+        grl = TRACKER.data.get("groq_rate_limits", {})
+        rem_req = grl.get("remaining_requests", 1000)
 
-        provider = self.router.get_provider_for_model(active_model)
-        if provider == "nvidia":
-            nvc = TRACKER.data.get("nvidia_credits", {})
-            rem = nvc.get("remaining_credits", 1000)
-            return f"{rem} cred"
+        if self.router.current_model == "auto":
+            return f"{rem_req} req · {rem_cred} cred"
+        elif "nvidia" in self.router.current_model.lower():
+            return f"{rem_cred} cred"
         else:
-            grl = TRACKER.data.get("groq_rate_limits", {})
-            rem_req = grl.get("remaining_requests", 1000)
             return f"{rem_req} req"
 
     def build_system_prompt(self, force_refresh: bool = False) -> str:
@@ -625,4 +622,6 @@ Active Workspace: {self.workspace}
 
         duration = time.time() - t0
         self.save_session()
+        if self.router.current_model == "auto":
+            self.last_resolved_model = None
         return final_answer, resolved_model, duration, total_tokens

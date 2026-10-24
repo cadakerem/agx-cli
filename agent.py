@@ -1,7 +1,8 @@
 import os
 import json
+import time
 from datetime import datetime
-from typing import List, Dict, Any, Callable, Optional
+from typing import List, Dict, Any, Callable, Optional, Tuple
 from config import DEFAULT_MODEL
 from router import LLMRouter, RouterError
 from tools import TOOL_SCHEMAS, execute_tool
@@ -19,8 +20,8 @@ class Agent:
         skills = build_skills_summary()
         current_time = datetime.now().isoformat()
 
-        prompt = f"""You are AGX, an advanced autonomous coding agent engineered with the Antigravity architecture.
-You assist the user with software engineering, file management, terminal commands, debugging, and system architecture.
+        prompt = f"""You are AGX, an autonomous software engineering agent built on the Antigravity architecture.
+You pair-program with the user, managing workspaces, writing clean code, running commands, and debugging systems.
 
 [SYSTEM METADATA]
 Current Time: {current_time}
@@ -36,9 +37,9 @@ Active Workspace: {self.workspace}
 [TOOL USE GUIDELINES]
 - You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir.
 - Always inspect files before modifying them.
-- Use edit_file for targeted changes; use write_file when generating or rewriting entire files.
+- Use edit_file for targeted changes; use write_file when rewriting or generating new files.
 - Use run_command to verify tests, check git status, or run builds.
-- When generating code, prioritize clean, modular, and well-tested implementations following KISS and DRY principles.
+- When generating code, follow KISS, DRY, and clean architecture principles.
 """
         return prompt
 
@@ -57,23 +58,31 @@ Active Workspace: {self.workspace}
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_tool_start: Optional[Callable[[str, dict], None]] = None,
         on_tool_finish: Optional[Callable[[str, str], None]] = None,
+        on_route_selected: Optional[Callable[[str, str], None]] = None,
         max_tool_iterations: int = 15
-    ) -> str:
+    ) -> Tuple[str, str, float, int]:
+        """
+        Executes a turn and returns (final_answer, resolved_model, duration_seconds, estimated_tokens).
+        """
+        t0 = time.time()
         if user_input:
             self.add_user_message(user_input)
 
         iteration = 0
         final_answer = ""
+        resolved_model = self.router.current_model
+        total_tokens = 0
 
         while iteration < max_tool_iterations:
             iteration += 1
 
-            # Call LLM
-            content, tool_calls = self.router.stream_completion(
+            # Call LLM through Router
+            content, tool_calls, resolved_model = self.router.stream_completion(
                 messages=self.messages,
                 tools=TOOL_SCHEMAS,
                 on_content=on_content,
-                on_reasoning=on_reasoning
+                on_reasoning=on_reasoning,
+                on_route_selected=on_route_selected
             )
 
             # Build assistant message object
@@ -81,6 +90,7 @@ Active Workspace: {self.workspace}
             if content:
                 assistant_msg["content"] = content
                 final_answer = content
+                total_tokens += len(content) // 4
             else:
                 assistant_msg["content"] = None
 
@@ -120,8 +130,8 @@ Active Workspace: {self.workspace}
                         "content": str(result)
                     })
             else:
-                # No tool calls, turn is done
                 self.messages.append(assistant_msg)
                 break
 
-        return final_answer
+        duration = time.time() - t0
+        return final_answer, resolved_model, duration, total_tokens

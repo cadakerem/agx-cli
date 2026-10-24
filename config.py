@@ -13,7 +13,6 @@ LOG_FILE = CONFIG_DIR / "agx.log"
 
 os.makedirs(CONFIG_DIR, exist_ok=True)
 
-# Helper to find API keys from llm-proxy-cli or environment
 def load_api_keys() -> dict:
     keys = {
         "NVIDIA_API_KEY": os.environ.get("NVIDIA_API_KEY", ""),
@@ -22,7 +21,6 @@ def load_api_keys() -> dict:
         "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY", "")
     }
 
-    # Check llm-proxy-cli keys.json
     llm_proxy_keys_path = Path.home() / "AppData" / "Local" / "llm-proxy-cli" / "llm-proxy-cli" / "keys.json"
     if llm_proxy_keys_path.exists():
         try:
@@ -51,7 +49,6 @@ PROVIDERS = {
     }
 }
 
-# Verified elite coding and reasoning models (strictly NO "tırt" models for coding)
 VERIFIED_CODING_MODELS = [
     {
         "id": "nvidia/nemotron-3-ultra-550b-a55b",
@@ -91,4 +88,4 @@ VERIFIED_CODING_MODELS = [
     }
 ]
 
-DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+DEFAULT_MODEL = "auto"

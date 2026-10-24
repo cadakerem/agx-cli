@@ -1,8 +1,10 @@
 import json
 import logging
+import re
 from typing import List, Dict, Any, Callable, Optional, Tuple
 from openai import OpenAI
 from config import PROVIDERS, LOG_FILE, VERIFIED_CODING_MODELS, DEFAULT_MODEL
+from usage import TRACKER
 
 # Configure logger
 logger = logging.getLogger("agx_router")
@@ -11,11 +13,36 @@ file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
 file_handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s"))
 logger.addHandler(file_handler)
 
+CODING_PATTERNS = [
+    r"\b(kod|yaz|refactor|debug|hata|fix|bug|test|fonksiyon|function|class|method)\b",
+    r"\b(script|def\s+|import\s+|dosya|file|write_file|edit_file|read_file|run_command)\b",
+    r"\b(algoritma|algorithm|database|veritabanı|sql|query|api|endpoint|architecture|mimari)\b",
+    r"\b(regex|powershell|bash|sh|cmd|curl|npm|pip|pnpm|cargo|git|commit|pull|push)\b",
+    r"```[a-zA-Z0-9_-]*\n",
+    r"(\{|\}|\=\>|===|!==|def\s+\w+\(|class\s+\w+:)"
+]
+
+def classify_intent(prompt: str) -> Tuple[str, str]:
+    """
+    Intelligently routes task based on intent:
+    Heavy Coding -> Nvidia Nemotron-3 Ultra 550B
+    Fast Chat / General Q&A -> Groq GPT-OSS 120B
+    """
+    prompt_lower = prompt.lower()
+    
+    # Check for coding patterns
+    for pat in CODING_PATTERNS:
+        if re.search(pat, prompt_lower):
+            return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Coding / Architecture (Nvidia 550B)"
+    
+    # Default to fast chat on Groq
+    return "openai/gpt-oss-120b", "Fast Chat & Reasoning (Groq 120B LPU)"
+
 class RouterError(Exception):
     pass
 
 class LLMRouter:
-    def __init__(self, current_model: str = DEFAULT_MODEL):
+    def __init__(self, current_model: str = "auto"):
         self.current_model = current_model
         self.clients: Dict[str, OpenAI] = {}
         self._init_clients()
@@ -52,15 +79,29 @@ class LLMRouter:
         messages: List[Dict[str, Any]],
         tools: Optional[List[Dict[str, Any]]] = None,
         on_content: Optional[Callable[[str], None]] = None,
-        on_reasoning: Optional[Callable[[str], None]] = None
-    ) -> Tuple[str, List[Dict[str, Any]]]:
+        on_reasoning: Optional[Callable[[str], None]] = None,
+        on_route_selected: Optional[Callable[[str, str], None]] = None
+    ) -> Tuple[str, List[Dict[str, Any]], str]:
         """
         Streams completion from the active model or fallback.
-        Returns (full_content, list_of_tool_calls).
+        Returns (full_content, list_of_tool_calls, resolved_model_id).
         """
-        candidate_models = [self.current_model]
-        
-        # Add fallbacks
+        # Extract last user prompt for intent classification if in auto mode
+        last_user_prompt = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user_prompt = m.get("content", "")
+                break
+
+        if self.current_model == "auto":
+            primary_model, route_reason = classify_intent(last_user_prompt)
+            if on_route_selected:
+                on_route_selected(primary_model, route_reason)
+        else:
+            primary_model = self.current_model
+
+        candidate_models = [primary_model]
+        # Fallbacks
         for m in VERIFIED_CODING_MODELS:
             if m["id"] not in candidate_models:
                 candidate_models.append(m["id"])
@@ -70,7 +111,7 @@ class LLMRouter:
             provider = self.get_provider_for_model(model_id)
             client = self.clients.get(provider)
             if not client:
-                logger.warning(f"No active API key or client for provider '{provider}'. Skipping model '{model_id}'.")
+                logger.warning(f"No active API key or client for provider '{provider}'. Skipping '{model_id}'.")
                 continue
 
             logger.info(f"Attempting inference with: {model_id} via {provider}")
@@ -79,7 +120,6 @@ class LLMRouter:
                 full_reasoning = ""
                 tool_calls_map = {}
 
-                # Some models need extra_body for thinking/reasoning
                 extra_body = {}
                 if provider == "nvidia" and "nemotron" in model_id.lower():
                     extra_body["chat_template_kwargs"] = {"enable_thinking": True}
@@ -97,7 +137,14 @@ class LLMRouter:
                 if extra_body:
                     kwargs["extra_body"] = extra_body
 
-                stream = client.chat.completions.create(**kwargs)
+                # Use with_raw_response to intercept rate limit headers from Groq
+                raw_response = client.chat.completions.with_raw_response.create(**kwargs)
+                
+                # Update live rate limits if provider is Groq
+                if provider == "groq":
+                    TRACKER.update_groq_headers(dict(raw_response.headers))
+
+                stream = raw_response.parse()
 
                 for chunk in stream:
                     if not chunk.choices:
@@ -136,7 +183,7 @@ class LLMRouter:
                             if tc_chunk.function and tc_chunk.function.arguments:
                                 tool_calls_map[idx]["arguments"] += tc_chunk.function.arguments
 
-                # Process accumulated tool calls
+                # Process tool calls
                 final_tool_calls = []
                 for idx in sorted(tool_calls_map.keys()):
                     item = tool_calls_map[idx]
@@ -150,8 +197,12 @@ class LLMRouter:
                         "arguments": args
                     })
 
+                # Estimate tokens and record usage
+                est_tokens = max(1, (len(last_user_prompt) + len(full_content) + len(full_reasoning)) // 4)
+                TRACKER.record_usage(provider, est_tokens)
+
                 logger.info(f"Inference successful with {model_id} (content_len={len(full_content)}, tools={len(final_tool_calls)})")
-                return full_content, final_tool_calls
+                return full_content, final_tool_calls, model_id
 
             except Exception as e:
                 last_error = e

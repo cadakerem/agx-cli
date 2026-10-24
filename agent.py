@@ -40,6 +40,12 @@ Active Workspace: {self.workspace}
 - Use edit_file for targeted changes; use write_file when rewriting or generating new files.
 - Use run_command to verify tests, check git status, or run builds.
 - When generating code, follow KISS, DRY, and clean architecture principles.
+
+[FORMATTING & ENCODING RULES (WINDOWS TERMINAL)]
+- Output clean, standard Markdown.
+- Headers and bold text should use standard Markdown (## Header, **bold text**).
+- For numbered lists, ALWAYS use standard plain numbers ("1.", "2.", "3.") or bullets ("- ").
+- NEVER use combining keycap emojis (such as 1️⃣, 2️⃣, 3️⃣) or complex zero-width joiner symbols because they corrupt text rendering on Windows terminal consoles.
 """
         return prompt
 

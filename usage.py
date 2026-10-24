@@ -5,8 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional
 from rich.console import Console
-from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 from rich.box import ROUNDED
 
 USAGE_FILE = Path.home() / ".agx" / "usage.json"
@@ -104,13 +104,16 @@ class UsageTracker:
         tok_percent = (rem_tok / lim_tok * 100) if lim_tok > 0 else 100
         req_percent = (rem_req / lim_req * 100) if lim_req > 0 else 100
 
-        # Safe ASCII progress bar (100% cp1254 / Windows safe)
+        # Safe ASCII progress bar via Rich Text (No Markup parsing errors)
         bar_len = 20
         tok_filled = max(0, min(bar_len, int(tok_percent / 100 * bar_len)))
         req_filled = max(0, min(bar_len, int(req_percent / 100 * bar_len)))
 
-        tok_bar = f"[{'green' if tok_percent > 30 else 'red'}][{'=' * tok_filled}{'-' * (bar_len - tok_filled)}][/green]"
-        req_bar = f"[{'green' if req_percent > 30 else 'red'}][{'=' * req_filled}{'-' * (bar_len - req_filled)}][/green]"
+        tok_style = "green" if tok_percent > 30 else "red"
+        req_style = "green" if req_percent > 30 else "red"
+
+        tok_bar = Text(f"[{'=' * tok_filled}{'-' * (bar_len - tok_filled)}]", style=tok_style)
+        req_bar = Text(f"[{'=' * req_filled}{'-' * (bar_len - req_filled)}]", style=req_style)
 
         table = Table(title="[bold cyan]Groq Cloud Live Quota & Rate Limits[/bold cyan]", box=ROUNDED, border_style="cyan")
         table.add_column("Resource", style="bold white")
@@ -144,9 +147,9 @@ class UsageTracker:
                 f"{stats.get('tokens', 0):,}"
             )
         act_table.add_row(
-            "[bold white]TOTAL[/bold white]",
-            f"[bold]{self.data['total_requests']:,}[/bold]",
-            f"[bold]{self.data['total_tokens']:,}[/bold]"
+            Text("TOTAL", style="bold white"),
+            Text(f"{self.data['total_requests']:,}", style="bold"),
+            Text(f"{self.data['total_tokens']:,}", style="bold")
         )
         console.print(act_table)
 

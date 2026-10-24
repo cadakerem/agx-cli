@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import re
 from datetime import datetime
 from typing import Optional
 from rich.console import Console
@@ -9,10 +10,11 @@ from rich.table import Table
 from rich.markdown import Markdown
 from rich.text import Text
 from rich.box import ROUNDED, MINIMAL
+from rich.live import Live
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
-from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.styles import Style
 
 from config import HISTORY_FILE, VERIFIED_CODING_MODELS
@@ -20,7 +22,13 @@ from symlinks import load_skills, get_system_rules
 from usage import TRACKER
 from pacer import SmoothPacer
 
-console = Console()
+# Always enforce UTF-8 on Windows Console
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8')
+
+console = Console(color_system="auto")
 
 SLASH_COMMANDS = [
     "/help",
@@ -34,6 +42,18 @@ SLASH_COMMANDS = [
     "/quit"
 ]
 
+class SlashCompleter(Completer):
+    """
+    STRICT COMPLETER: Only triggers when the user explicitly starts typing with '/'.
+    Prevents the annoying autocomplete box from popping up during normal typing or chat.
+    """
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        if text.startswith("/"):
+            for cmd in SLASH_COMMANDS:
+                if cmd.startswith(text.lower()):
+                    yield Completion(cmd, start_position=-len(text))
+
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
     skills_count = len(skills)
@@ -43,7 +63,7 @@ def print_banner(active_model: str, workspace: str):
     console.print(f"[dim]• Active Routing :[/dim] [bold green]{active_model}[/bold green] [dim](Smart Intent Router: Nvidia 550B & Groq 120B)[/dim]")
     console.print(f"[dim]• Workspace      :[/dim] [white]{workspace}[/white]")
     console.print(f"[dim]• Symlinks       :[/dim] [cyan]{skills_count} Obsidian Skills[/cyan] [dim]•[/dim] [yellow]AI-Brain/Rules.md[/yellow] [green]Linked[/green]")
-    console.print("[dim]• Type[/dim] [bold yellow]/help[/bold yellow] [dim]for commands,[/dim] [bold yellow]/usage[/bold yellow] [dim]for rate limits,[/dim] [bold yellow]/exit[/bold yellow] [dim]to quit[/dim]")
+    console.print("[dim]• Type[/dim] [bold yellow]/help[/bold yellow] [dim]for commands,[/dim] [bold yellow]/usage[/bold yellow] [dim]for live rate limits,[/dim] [bold yellow]/exit[/bold yellow] [dim]to quit[/dim]")
     console.print("[dim]─────────────────────────────────────────────────────────────────────────────────────────[/dim]")
 
 def print_help():
@@ -110,8 +130,8 @@ class UIStreamHandler:
         self.content_buffer = ""
         self.in_reasoning = False
         self.tool_start_time = 0
+        self.live: Optional[Live] = None
         self.pacer = SmoothPacer(target_stream=sys.stdout)
-        self.reasoning_pacer = SmoothPacer(target_stream=sys.stderr)
 
     def on_route_selected(self, model_id: str, reason: str):
         provider = "NVIDIA NIM" if "nvidia" in model_id.lower() else "GROQ LPU"
@@ -122,22 +142,45 @@ class UIStreamHandler:
             self.in_reasoning = True
             console.print("\n[dim cyan]╭─ Thinking ───────────────────────────────────────────╮[/dim cyan]")
         
-        sys.stderr.write("\033[90m")
-        self.reasoning_pacer.write_smooth_words(chunk)
-        sys.stderr.write("\033[0m")
-        self.reasoning_buffer += chunk
+        # Normalize any combining keycap characters
+        clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
+        sys.stderr.write(f"\033[90m{clean_chunk}\033[0m")
+        sys.stderr.flush()
+        self.reasoning_buffer += clean_chunk
 
     def on_content(self, chunk: str):
         if self.in_reasoning:
             self.in_reasoning = False
             sys.stderr.write("\n\033[90m╰──────────────────────────────────────────────────────╯\033[0m\n\n")
             sys.stderr.flush()
-        
-        # Smooth token pacing to prevent bursty/jumpy arrivals
-        self.pacer.write_smooth_words(chunk)
-        self.content_buffer += chunk
+
+        # Sanitize any compound emoji keycaps that glitch Windows fonts
+        clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
+        self.content_buffer += clean_chunk
+
+        # Start live markdown container if not started
+        if self.live is None:
+            self.live = Live(
+                Markdown(self.content_buffer, code_theme="monokai"),
+                console=console,
+                refresh_per_second=15,
+                vertical_overflow="visible"
+            )
+            self.live.start()
+        else:
+            self.live.update(Markdown(self.content_buffer, code_theme="monokai"))
+
+    def stop_live(self):
+        if self.live is not None:
+            try:
+                self.live.update(Markdown(self.content_buffer, code_theme="monokai"))
+                self.live.stop()
+            except Exception:
+                pass
+            self.live = None
 
     def on_tool_start(self, name: str, args: dict):
+        self.stop_live()
         self.tool_start_time = time.time()
         import json
         args_str = json.dumps(args, ensure_ascii=False)
@@ -155,21 +198,21 @@ class UIStreamHandler:
         console.print(f"  [bold green]✔[/bold green] [dim]{name} finished: {summary}[/dim]\n")
 
     def print_turn_metrics(self, model_id: str, duration: float, tokens: int):
+        self.stop_live()
         now_str = datetime.now().strftime("%H:%M:%S")
         provider = "Nvidia Cloud" if "nvidia" in model_id.lower() else "Groq LPU"
         console.print(
-            f"\n[dim]⚡ Cooked in {duration:.1f}s • ~{tokens} tokens ({provider} • {model_id.split('/')[-1]}) • done {now_str}[/dim]"
+            f"\n[dim]⚡ Cooked in {duration:.1f}s • ~{tokens} tokens ({provider} • {model_id.split('/')[-1]}) • done {now_str}[/dim]\n"
         )
 
 def create_prompt_session() -> PromptSession:
-    completer = WordCompleter(SLASH_COMMANDS, ignore_case=True)
-    # Antigravity CLI prompt style
+    # Uses STRICT SlashCompleter: never triggers on normal text
     style = Style.from_dict({
         "prompt": "bold #00f0ff",
     })
     return PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
-        completer=completer,
+        completer=SlashCompleter(),
         style=style
     )

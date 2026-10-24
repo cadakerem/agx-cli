@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 from datetime import datetime
@@ -55,6 +56,66 @@ def scan_hafiza_projects(workspace: str) -> str:
     lines.append(f"● Active Workspace: {workspace}")
 
     return "\n".join(lines)
+
+def resolve_attached_files(text: str, workspace: str, max_lines_per_file: int = 500) -> Tuple[List[str], str]:
+    """
+    Parses @file:lines references in user prompt, verifies existence,
+    reads file contents, and formats them into structured context blocks.
+    """
+    pattern = r'(?:^|[\s\(\[\{])@([a-zA-Z0-9_\-\./\\:]+)'
+    matches = re.findall(pattern, text)
+    attached: List[str] = []
+    blocks: List[str] = []
+    ws_path = Path(workspace).resolve()
+
+    for m in matches:
+        clean_ref = m.rstrip(".,;:?!'\"")
+        file_part = clean_ref
+        line_start, line_end = None, None
+        if ":" in clean_ref:
+            f, r = clean_ref.rsplit(":", 1)
+            file_part = f
+            if "-" in r:
+                p1, p2 = r.split("-", 1)
+                if p1.isdigit(): line_start = int(p1)
+                if p2.isdigit(): line_end = int(p2)
+            elif r.isdigit():
+                line_start = int(r)
+                line_end = int(r)
+
+        candidate = (ws_path / file_part).resolve()
+        if not candidate.exists() or not candidate.is_file():
+            candidate = Path(file_part).resolve()
+
+        if candidate.exists() and candidate.is_file():
+            try:
+                rel = candidate.relative_to(ws_path).as_posix()
+            except Exception:
+                rel = candidate.name
+
+            try:
+                text_content = candidate.read_text(encoding="utf-8", errors="replace")
+                lines = text_content.splitlines()
+                if line_start is not None:
+                    s_idx = max(0, line_start - 1)
+                    e_idx = line_end if line_end is not None else len(lines)
+                    sliced = lines[s_idx:e_idx]
+                    content = "\n".join(sliced)
+                    ref_label = f"@{rel}:{line_start}-{line_end if line_end else len(lines)}"
+                else:
+                    if len(lines) > max_lines_per_file:
+                        content = "\n".join(lines[:max_lines_per_file]) + f"\n\n[... Truncated after {max_lines_per_file} lines. Use read_file to explore further ...]"
+                    else:
+                        content = text_content
+                    ref_label = f"@{rel}"
+
+                ext = candidate.suffix.lstrip(".") or "text"
+                blocks.append(f"[ATTACHED FILE CONTEXT: {ref_label}]\n```{ext}\n{content}\n```")
+                attached.append(ref_label)
+            except Exception:
+                pass
+
+    return attached, "\n\n".join(blocks)
 
 class Agent:
     def __init__(self, router: Optional[LLMRouter] = None, session_id: Optional[str] = None):
@@ -262,7 +323,7 @@ Active Workspace: {self.workspace}
                             if data.get("role") == "user":
                                 user_turns += 1
                                 if not preview:
-                                    preview = data.get("content", "").replace("\n", " ").strip()[:65]
+                                    preview = (data.get("display_query") or data.get("content", "")).replace("\n", " ").strip()[:65]
                 if user_turns > 0:
                     sessions.append({
                         "id": p.stem,
@@ -276,8 +337,19 @@ Active Workspace: {self.workspace}
         sessions.sort(key=lambda s: s["mtime"], reverse=True)
         return sessions
 
-    def add_user_message(self, text: str):
-        self.messages.append({"role": "user", "content": text})
+    def add_user_message(self, text: str) -> List[str]:
+        attached_files, attached_blocks = resolve_attached_files(text, self.workspace)
+        if attached_blocks:
+            full_content = f"<ATTACHED_FILE_CONTEXTS>\n{attached_blocks}\n</ATTACHED_FILE_CONTEXTS>\n\n{text}"
+            self.messages.append({
+                "role": "user",
+                "content": full_content,
+                "display_query": text,
+                "attached_files": attached_files
+            })
+        else:
+            self.messages.append({"role": "user", "content": text})
+        return attached_files
 
     def run_turn(
         self,
@@ -289,6 +361,7 @@ Active Workspace: {self.workspace}
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         on_thinking_start: Optional[Callable[[], None]] = None,
+        on_attached_files: Optional[Callable[[List[str]], None]] = None,
         max_tool_iterations: int = 15
     ) -> Tuple[str, str, float, int]:
         """
@@ -296,7 +369,9 @@ Active Workspace: {self.workspace}
         """
         t0 = time.time()
         if user_input:
-            self.add_user_message(user_input)
+            attached = self.add_user_message(user_input)
+            if attached and on_attached_files:
+                on_attached_files(attached)
 
         iteration = 0
         final_answer = ""

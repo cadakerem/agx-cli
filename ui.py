@@ -4,7 +4,8 @@ import time
 import re
 import shutil
 import threading
-from typing import Optional, Callable
+from pathlib import Path
+from typing import Optional, Callable, List, Tuple, Dict, Any
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -126,16 +127,19 @@ AVAILABLE_MODELS = [
     }
 ]
 
-class SlashCompleter(Completer):
+class AGXCompleter(Completer):
     """
-    Activates when user types '/'.
-    Provides metadata descriptions, fuzzy prefix matching,
-    autocompletes built-in commands, installed & builtin skills,
-    and autocompletes model IDs after '/model ' or '/mo '.
+    Unified Completer for AGX:
+    1. Slash Commands & Skills: triggers when line starts with '/'
+    2. Model Picker: triggers after '/model ' or '/mo '
+    3. Workspace File Picker: triggers anywhere in prompt when typing '@'
     """
-    def __init__(self):
+    def __init__(self, workspace: Optional[str] = None):
         super().__init__()
+        self.workspace = workspace or os.getcwd()
         self._skills_cache = None
+        self._files_cache: Optional[List[Tuple[str, int]]] = None
+        self._files_cache_time: float = 0
 
     def get_skills(self):
         if self._skills_cache is None:
@@ -145,36 +149,101 @@ class SlashCompleter(Completer):
                 self._skills_cache = []
         return self._skills_cache
 
+    def get_workspace_files(self, max_files: int = 500) -> List[Tuple[str, int]]:
+        now = time.time()
+        if self._files_cache is not None and (now - self._files_cache_time) < 4.0:
+            return self._files_cache
+
+        ignored = {
+            ".git", "node_modules", "__pycache__", ".venv", "venv", ".agx",
+            ".gemini", "dist", "build", ".next", ".cache", ".idea", ".vscode"
+        }
+        results: List[Tuple[str, int]] = []
+        ws = Path(self.workspace)
+        if not ws.exists():
+            return results
+
+        try:
+            for root, dirs, files in os.walk(str(ws)):
+                dirs[:] = [d for d in dirs if d not in ignored and not d.startswith(".")]
+                rel_dir = os.path.relpath(root, str(ws))
+                for f in files:
+                    if f.startswith("."):
+                        continue
+                    rel_p = f if rel_dir == "." else os.path.join(rel_dir, f).replace("\\", "/")
+                    full_p = os.path.join(root, f)
+                    try:
+                        sz = os.path.getsize(full_p)
+                    except Exception:
+                        sz = 0
+                    results.append((rel_p, sz))
+                    if len(results) >= max_files:
+                        break
+                if len(results) >= max_files:
+                    break
+        except Exception:
+            pass
+
+        self._files_cache = results
+        self._files_cache_time = now
+        return results
+
+    @staticmethod
+    def _format_size(sz: int) -> str:
+        if sz < 1024:
+            return f"{sz} B"
+        elif sz < 1024 * 1024:
+            return f"{sz / 1024:.1f} KB"
+        else:
+            return f"{sz / (1024 * 1024):.1f} MB"
+
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
-        if not text.startswith("/"):
+
+        # 1. Slash commands & skills
+        if text.startswith("/"):
+            # Model completion when typing /model or /mo
+            if text.lower().startswith("/model ") or text.lower().startswith("/mo "):
+                parts = text.split(maxsplit=1)
+                arg = parts[1] if len(parts) > 1 else ""
+                for m in AVAILABLE_MODELS:
+                    if m["id"].lower().startswith(arg.lower()) or m["num"] == arg or arg.lower() in m["name"].lower():
+                        yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
+                return
+
+            if " " not in text:
+                typed = text.lower()
+                for cmd, desc in SLASH_COMMAND_DEFS.items():
+                    if cmd.startswith(typed):
+                        yield Completion(cmd, start_position=-len(text), display=cmd, display_meta=desc)
+
+                for s in self.get_skills():
+                    skill_cmd = f"/{s['name']}"
+                    if skill_cmd.startswith(typed) and skill_cmd not in SLASH_COMMAND_DEFS:
+                        desc = s.get("description", "Agent Skill")
+                        if len(desc) > 60:
+                            desc = desc[:57] + "..."
+                        yield Completion(skill_cmd, start_position=-len(text), display=skill_cmd, display_meta=f"Skill • {desc}")
             return
 
-        # Model completion when typing /model or /mo
-        if text.lower().startswith("/model ") or text.lower().startswith("/mo "):
-            parts = text.split(maxsplit=1)
-            arg = parts[1] if len(parts) > 1 else ""
-            for m in AVAILABLE_MODELS:
-                if m["id"].lower().startswith(arg.lower()) or m["num"] == arg or arg.lower() in m["name"].lower():
-                    yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
-            return
+        # 2. File picker completion with '@' anywhere in the prompt
+        word_before = document.get_word_before_cursor(WORD=True)
+        if "@" in word_before:
+            at_idx = word_before.rfind("@")
+            prefix = word_before[at_idx + 1:].lower()
+            files = self.get_workspace_files()
+            for rel_path, sz in files:
+                rel_lower = rel_path.lower()
+                if not prefix or prefix in rel_lower:
+                    meta = f"File • {self._format_size(sz)}"
+                    yield Completion(
+                        f"@{rel_path}",
+                        start_position=-len(word_before[at_idx:]),
+                        display=f"@{rel_path}",
+                        display_meta=meta
+                    )
 
-        # Slash command and skill completion
-        if " " not in text:
-            typed = text.lower()
-            # 1. Built-in slash commands
-            for cmd, desc in SLASH_COMMAND_DEFS.items():
-                if cmd.startswith(typed):
-                    yield Completion(cmd, start_position=-len(text), display=cmd, display_meta=desc)
-
-            # 2. Installed & Built-in agent skills
-            for s in self.get_skills():
-                skill_cmd = f"/{s['name']}"
-                if skill_cmd.startswith(typed) and skill_cmd not in SLASH_COMMAND_DEFS:
-                    desc = s.get("description", "Agent Skill")
-                    if len(desc) > 60:
-                        desc = desc[:57] + "..."
-                    yield Completion(skill_cmd, start_position=-len(text), display=skill_cmd, display_meta=f"Skill • {desc}")
+SlashCompleter = AGXCompleter  # Backwards compatibility alias
 
 def print_agx_customizations(agent):
     skills = load_skills()
@@ -254,7 +323,7 @@ def print_history(agent, max_turns: int = 5):
     for m in user_turns[-(max_turns * 2):]:
         role = m.get("role", "")
         role_styled = "[cyan]User[/cyan]" if role == "user" else "[magenta]Assistant[/magenta]"
-        raw_content = m.get("content") or ""
+        raw_content = m.get("display_query") or m.get("content") or ""
         first_lines = " ".join([l.strip() for l in raw_content.splitlines() if l.strip()])[:90]
         table.add_row(role_styled, first_lines or "[tool call / execution]")
     console.print(table)
@@ -369,6 +438,10 @@ class UIStreamHandler:
     def on_route_selected(self, model_id: str, reason: str):
         # Model is shown on the bottom status toolbar; keep terminal stream clean
         pass
+
+    def on_attached_files(self, files: List[str]):
+        file_list = ", ".join(files)
+        console.print(f"[bold cyan]● Loaded context from:[/bold cyan] [dim]{file_list}[/dim]")
 
     def start_thinking(self):
         """Called immediately when router initiates inference to prevent any frozen screen."""
@@ -615,7 +688,7 @@ class UIStreamHandler:
         sys.stdout.write("\n")
         sys.stdout.flush()
 
-def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> PromptSession:
+def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None, workspace: Optional[str] = None) -> PromptSession:
     # Explicit noreverse prevents white background strip on Windows terminal
     style = Style.from_dict({
         "prompt": "bold #00d7ff",
@@ -625,6 +698,20 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
 
     kb = KeyBindings()
 
+    @kb.add('tab')
+    def on_tab(event):
+        b = event.current_buffer
+        if b.complete_state:
+            b.complete_next()
+        else:
+            b.start_completion(select_first=True)
+
+    @kb.add('s-tab')
+    def on_s_tab(event):
+        b = event.current_buffer
+        if b.complete_state:
+            b.complete_previous()
+
     @kb.add('enter')
     def on_enter(event):
         b = event.current_buffer
@@ -632,12 +719,24 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
         if b.complete_state and b.complete_state.completions:
             if b.complete_state.current_completion is not None:
                 # User explicitly selected an item with arrow keys
-                b.apply_completion(b.complete_state.current_completion)
+                chosen = b.complete_state.current_completion
+                b.apply_completion(chosen)
                 b.cancel_completion()
+                if "@" in chosen.text:
+                    b.insert_text(" ")
+                    return
             else:
                 top_cand = b.complete_state.completions[0]
                 cand_text = top_cand.text.lower()
                 typed = b.text.lower()
+
+                # If user was completing a file with @, accept top cand and keep prompt open
+                word_before = b.document.get_word_before_cursor(WORD=True)
+                if "@" in word_before and "@" in top_cand.text:
+                    b.apply_completion(top_cand)
+                    b.cancel_completion()
+                    b.insert_text(" ")
+                    return
 
                 # Strictly verify prefix match before auto-accepting top completion
                 should_accept = False
@@ -682,7 +781,7 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None) -> Prom
     session = PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
-        completer=SlashCompleter(),
+        completer=AGXCompleter(workspace=workspace),
         key_bindings=kb,
         complete_while_typing=True,
         bottom_toolbar=get_bottom_toolbar,

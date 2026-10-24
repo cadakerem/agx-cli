@@ -120,7 +120,8 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 on_tool_delta=handler.on_tool_delta,
                 on_tool_finish=handler.on_tool_finish,
                 on_route_selected=handler.on_route_selected,
-                on_thinking_start=handler.start_thinking
+                on_thinking_start=handler.start_thinking,
+                on_attached_files=handler.on_attached_files
             )
             handler.finish_turn()
     elif cmd == "/thought":
@@ -197,7 +198,8 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 on_tool_delta=handler.on_tool_delta,
                 on_tool_finish=handler.on_tool_finish,
                 on_route_selected=handler.on_route_selected,
-                on_thinking_start=handler.start_thinking
+                on_thinking_start=handler.start_thinking,
+                on_attached_files=handler.on_attached_files
             )
             handler.finish_turn()
             return False
@@ -206,7 +208,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     return False
 
 def run_interactive(agent: Agent):
-    session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent))
+    session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent), workspace=agent.workspace)
     print_banner(agent.router.current_model, agent.workspace)
 
     def get_prompt_message():
@@ -238,7 +240,8 @@ def run_interactive(agent: Agent):
                     on_tool_finish=handler.on_tool_finish,
                     on_tool_delta=handler.on_tool_delta,
                     on_route_selected=handler.on_route_selected,
-                    on_thinking_start=handler.start_thinking
+                    on_thinking_start=handler.start_thinking,
+                    on_attached_files=handler.on_attached_files
                 )
                 handler.finish_turn()
             except KeyboardInterrupt:
@@ -267,7 +270,8 @@ def run_print_mode(agent: Agent, prompt: str):
             on_tool_finish=handler.on_tool_finish,
             on_tool_delta=handler.on_tool_delta,
             on_route_selected=handler.on_route_selected,
-            on_thinking_start=handler.start_thinking
+            on_thinking_start=handler.start_thinking,
+            on_attached_files=handler.on_attached_files
         )
         handler.finish_turn()
     except Exception as e:

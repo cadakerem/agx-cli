@@ -36,6 +36,8 @@ console = Console(color_system="auto", legacy_windows=False)
 
 SLASH_COMMAND_DEFS = {
     "/help": "Show commands and help table",
+    "/agx": "Show AGX architecture, customizations, and system guide",
+    "/agx-customizations": "Guide to customizing AGX (rules, skills, models)",
     "/usage": "View live Groq & Nvidia API quota and limits",
     "/model": "Switch or inspect active model (/model <id>)",
     "/models": "List verified elite coding models table",
@@ -51,6 +53,10 @@ SLASH_COMMAND_DEFS = {
 SLASH_COMMANDS = list(SLASH_COMMAND_DEFS.keys())
 
 SLASH_ALIASES = {
+    "/ag": "/agx",
+    "/agy": "/agx",
+    "/agy-customizations": "/agx-customizations",
+    "/customizations": "/agx-customizations",
     "/mo": "/model",
     "/mod": "/model",
     "/mods": "/models",
@@ -167,17 +173,34 @@ class SlashCompleter(Completer):
                         desc = desc[:57] + "..."
                     yield Completion(skill_cmd, start_position=-len(text), display=skill_cmd, display_meta=f"Skill • {desc}")
 
+def print_agx_customizations(agent):
+    skills = load_skills()
+    table = Table(title="[bold cyan]Antigravity-X (AGX) Customization & System Guide[/bold cyan]", box=ROUNDED, border_style="cyan")
+    table.add_column("Bileşen", style="bold yellow", width=18)
+    table.add_column("Konum / Kaynak", style="white", width=42)
+    table.add_column("Açıklama", style="dim")
+
+    mode_str = "auto (Smart Router)" if agent.router.current_model == "auto" else f"manual ({agent.router.current_model})"
+    table.add_row("Aktif Model", mode_str, f"{agent.get_model_display_name()} • {agent.get_quota_display()}")
+    table.add_row("Sistem Kuralları", "Obsidian AI-Brain/Rules.md", "Dinamik symlink ile anlık kurallar")
+    table.add_row("Ajan Becerileri", f"{len(skills)} Yüklü Beceri", "Obsidian + Antigravity dahili becerileri")
+    table.add_row("Merkezi Hafıza", "Obsidian AI-Hafıza/agx-antigravity-asistan.md", "Mimari kararlar ve proje yol haritası")
+    table.add_row("Oturum Kayıtları", "~/.agx/sessions/ (JSONL)", "Tam geçmiş saklama ve resume desteği")
+    console.print(table)
+    console.print("[dim]Özelleştirme İpuçları:[/dim] [cyan]/model[/cyan] ile model değiştirin • [cyan]/skills[/cyan] ile becerileri görün • [cyan]/rules[/cyan] ile kuralları inceleyin\n")
+
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
     console.print(f"[bold cyan]▲ Antigravity-X[/bold cyan] [dim](agy-free) • {len(skills)} skills • AI-Brain active • Type /help[/dim]\n")
 
 def print_help():
     table = Table(title="[bold cyan]Antigravity-X Slash Commands[/bold cyan]", box=ROUNDED, border_style="cyan")
-    table.add_column("Command", style="bold yellow", width=18)
+    table.add_column("Command", style="bold yellow", width=22)
     table.add_column("Aliases", style="dim", width=14)
     table.add_column("Description", style="white")
-    
+
     table.add_row("/help", "/h", "Show this help table")
+    table.add_row("/agx, /agx-customizations", "/ag, /agy", "Show AGX architecture & customization guide")
     table.add_row("/usage", "/usa, /us", "View live Groq & Nvidia API quota and limits")
     table.add_row("/models", "/mods", "List verified elite coding models table")
     table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")

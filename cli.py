@@ -13,6 +13,7 @@ from usage import TRACKER
 from ui import (
     print_banner,
     print_help,
+    print_agx_customizations,
     print_models,
     print_model_picker,
     print_skills,
@@ -104,6 +105,22 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         return True
     elif cmd == "/help":
         print_help()
+    elif cmd in ["/agx", "/agx-customizations"]:
+        if not arg:
+            print_agx_customizations(agent)
+        else:
+            guide_prompt = f"<CUSTOMIZATION_QUERY>The user is asking about AGX / Antigravity customizations:\n{arg}\nProvide exact, practical guidance based on Rules.md, ~/.agents/skills, and agx-antigravity-asistan.md.</CUSTOMIZATION_QUERY>"
+            handler = UIStreamHandler()
+            agent.run_turn(
+                user_prompt=guide_prompt,
+                on_token=handler.on_token,
+                on_thought=handler.on_thought,
+                on_tool_start=handler.on_tool_start,
+                on_tool_delta=handler.on_tool_delta,
+                on_tool_finish=handler.on_tool_finish,
+                on_route_selected=handler.on_route_selected
+            )
+            handler.finish_turn()
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":

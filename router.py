@@ -104,8 +104,8 @@ class LLMRouter:
                         continue
                     delta = chunk.choices[0].delta
 
-                    # Reasoning (Nemotron / DeepSeek R1)
-                    reasoning_chunk = getattr(delta, "reasoning_content", None)
+                    # Reasoning (Nemotron / DeepSeek R1 / Groq GPT-OSS)
+                    reasoning_chunk = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                     if reasoning_chunk:
                         full_reasoning += reasoning_chunk
                         if on_reasoning:

@@ -29,8 +29,7 @@ def load_api_keys() -> dict:
             with open(llm_proxy_keys_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 for k, v in data.items():
-                    # Only override if not already set or if current is placeholder
-                    if v and not v.startswith("buraya_") and not keys.get(k):
+                    if v and not v.startswith("buraya_"):
                         keys[k] = v
                     elif not keys.get(k):
                         keys[k] = v
@@ -64,22 +63,22 @@ VERIFIED_CODING_MODELS = [
         "features": ["Function Calling", "Deep Reasoning", "Complex Architecture"]
     },
     {
-        "id": "llama-3.3-70b-versatile",
+        "id": "openai/gpt-oss-120b",
         "provider": "groq",
-        "name": "Llama 3.3 70B Versatile",
-        "type": "General Coding & Fast Chat",
-        "params": "70B",
-        "speed": "Ultra-Fast (300+ tok/s)",
-        "features": ["Function Calling", "Full Tool Use", "High Speed"]
+        "name": "GPT-OSS 120B (Groq LPU)",
+        "type": "Heavy Reasoning & Coding",
+        "params": "120B",
+        "speed": "Ultra-Fast LPU (250+ tok/s)",
+        "features": ["Function Calling", "Deep Reasoning", "High Throughput"]
     },
     {
-        "id": "qwen-2.5-coder-32b",
+        "id": "qwen/qwen3.8-27b",
         "provider": "groq",
-        "name": "Qwen 2.5 Coder 32B",
-        "type": "Specialized Coding",
-        "params": "32B",
-        "speed": "Ultra-Fast (280+ tok/s)",
-        "features": ["Code Synthesis", "Refactoring", "Syntax Precision"]
+        "name": "Qwen 3.8 (27B)",
+        "type": "Fast Coding & Synthesis",
+        "params": "27B",
+        "speed": "Instant (300+ tok/s)",
+        "features": ["Code Synthesis", "Direct Refactor", "Low Latency"]
     },
     {
         "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",

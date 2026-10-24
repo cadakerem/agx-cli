@@ -485,6 +485,7 @@ class TelegramRemoteBridge:
                 filled = int(round((pct / 100.0) * length))
                 return "█" * filled + "░" * (length - filled)
 
+            from config import KEYS
             nvc = TRACKER.data.get("nvidia_credits", {})
             grl = TRACKER.data.get("groq_rate_limits", {})
             sm = TRACKER.session_metrics
@@ -497,26 +498,52 @@ class TelegramRemoteBridge:
             lim_req = grl.get("limit_requests", 1000)
             req_pct = (rem_req / lim_req * 100.0) if lim_req > 0 else 100.0
 
-            usage_msg = (
-                "📊 *AGX Quotas & Limits*\n\n"
-                "*GEMINI MODELS*\n"
-                "• Weekly Limit:\n"
-                f"`[{_tg_bar(100.0)}] 100.00%`\n"
-                "  _Quota available_\n\n"
-                "*CLAUDE AND GPT MODELS*\n"
-                "• Daily Limit:\n"
-                f"`[{_tg_bar(req_pct)}] {req_pct:6.2f}%`\n"
-                f"  _Refreshes in {grl.get('reset_requests', '24h')}_\n\n"
-                "*NVIDIA NIM MODELS*\n"
-                "• Evaluation Credits:\n"
-                f"`[{_tg_bar(c_pct)}] {c_pct:6.2f}%`\n"
-                f"  _{rem_c:,} / {lim_c:,} Credits remaining_\n\n"
-                f"📈 *Today's Total*: {TRACKER.data.get('total_requests', 0)} calls • {TRACKER.data.get('total_tokens', 0):,} tok"
-            )
+            rem_tok = grl.get("remaining_tokens", 8000)
+            lim_tok = grl.get("limit_tokens", 8000)
+            tok_pct = (rem_tok / lim_tok * 100.0) if lim_tok > 0 else 100.0
+
+            sections = ["📊 *AGX Quotas & Limits*\n"]
+
+            if KEYS.get("GROQ_API_KEY") or not KEYS:
+                sections.append(
+                    "*GROQ LPU (GPT-OSS & QWEN)*\n"
+                    f"• Daily Requests (Resets in {grl.get('reset_requests', '24h')}):\n"
+                    f"`[{_tg_bar(req_pct)}] {req_pct:6.2f}%` ({rem_req:,}/{lim_req:,})\n"
+                    f"• Rate Limit (Resets in {grl.get('reset_tokens', '1m')}):\n"
+                    f"`[{_tg_bar(tok_pct)}] {tok_pct:6.2f}%` ({rem_tok:,}/{lim_tok:,} TPM)\n"
+                )
+
+            if KEYS.get("NVIDIA_API_KEY"):
+                sections.append(
+                    "*NVIDIA NIM MODELS*\n"
+                    "• Evaluation Credits (1 Credit/call):\n"
+                    f"`[{_tg_bar(c_pct)}] {c_pct:6.2f}%` ({rem_c:,}/{lim_c:,} cred)\n"
+                    "• Rate Limit (Resets in 1m):\n"
+                    f"`[{_tg_bar(100.0)}] 100.00%` (40 RPM Tier)\n"
+                )
+
+            if KEYS.get("GEMINI_API_KEY"):
+                sections.append(
+                    "*GEMINI MODELS*\n"
+                    "• Daily Requests (Resets in 24h):\n"
+                    f"`[{_tg_bar(100.0)}] 100.00%` (1,500 RPD)\n"
+                )
+
+            if KEYS.get("ANTHROPIC_API_KEY") or KEYS.get("OPENAI_API_KEY"):
+                sections.append(
+                    "*CLAUDE & OPENAI MODELS*\n"
+                    "• Daily Requests (Resets in 24h):\n"
+                    f"`[{_tg_bar(100.0)}] 100.00%`\n"
+                )
+
+            sections.append(f"📈 *Today's Total*: {TRACKER.data.get('total_requests', 0)} calls • {TRACKER.data.get('total_tokens', 0):,} tok")
+
             if sm.get("ttft_samples"):
                 avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])
                 avg_speed = sum(sm["speed_samples"]) / len(sm["speed_samples"])
-                usage_msg += f"\n⚡ *Latency*: {avg_ttft:.1f}ms TTFT • {avg_speed:.1f} tok/s"
+                sections.append(f"\n⚡ *Latency*: {avg_ttft:.1f}ms TTFT • {avg_speed:.1f} tok/s")
+
+            usage_msg = "\n".join(sections)
             self.client.send_message(chat_id, usage_msg)
 
         elif raw_cmd == "/git":

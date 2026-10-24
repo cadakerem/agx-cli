@@ -16,6 +16,13 @@ if hasattr(sys.stdout, 'reconfigure'):
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
 
+def get_configured_keys() -> Dict[str, Any]:
+    try:
+        import config
+        return getattr(config, "KEYS", {})
+    except Exception:
+        return {}
+
 USAGE_FILE = Path.home() / ".agx" / "usage.json"
 console = Console(legacy_windows=False)
 
@@ -184,84 +191,106 @@ class UsageTracker:
     def render_usage_panel(self):
         cols = shutil.get_terminal_size().columns
         bar_len = min(50, max(20, cols - 18))
+        keys = get_configured_keys()
 
         console.print()
 
-        # 1. GEMINI MODELS
-        console.print("[bold white]GEMINI MODELS[/bold white]")
-        console.print("  [dim]Models within this group: Gemini Flash, Gemini Pro[/dim]\n")
+        # 1. GROQ LPU (GPT-OSS & QWEN) MODELS (Shown if Groq key exists or fallback)
+        if keys.get("GROQ_API_KEY") or not any(k in keys and keys[k] for k in ["NVIDIA_API_KEY", "GEMINI_API_KEY"]):
+            console.print("[bold white]GROQ LPU (GPT-OSS & QWEN) MODELS[/bold white]")
+            console.print("  [dim]Models within this group: GPT-OSS 120B, Qwen 27B, Llama 3.3 70B, Whisper[/dim]\n")
 
-        gem_stats = self.data.get("providers", {}).get("gemini", {})
-        gem_used = gem_stats.get("requests", 0)
-        gem_limit = 1500
-        gem_rem = max(0, gem_limit - gem_used)
-        gem_pct = (gem_rem / gem_limit * 100.0) if gem_limit > 0 else 100.0
+            grl = self.data.get("groq_rate_limits", {})
+            rem_req = grl.get("remaining_requests", 1000)
+            lim_req = grl.get("limit_requests", 1000)
+            rst_req = grl.get("reset_requests", "24h")
+            req_pct = (rem_req / lim_req * 100.0) if lim_req > 0 else 100.0
 
-        self._render_quota_bar(
-            "Weekly Limit Remaining",
-            gem_pct,
-            "Refreshes in 144h 12m" if gem_pct < 100 else "Quota available",
-            bar_len
-        )
-        self._render_quota_bar(
-            "Five Hour Limit Remaining",
-            100.0 if gem_pct >= 100 else max(10.0, gem_pct),
-            "Refreshes in 4h 26m" if gem_pct < 100 else "Quota available",
-            bar_len
-        )
+            rem_tok = grl.get("remaining_tokens", 8000)
+            lim_tok = grl.get("limit_tokens", 8000)
+            rst_tok = grl.get("reset_tokens", "1m")
+            tok_pct = (rem_tok / lim_tok * 100.0) if lim_tok > 0 else 100.0
 
-        # 2. CLAUDE AND GPT MODELS (Groq LPU / OpenAI / Anthropic)
-        console.print("[bold white]CLAUDE AND GPT MODELS[/bold white]")
-        console.print("  [dim]Models within this group: Claude Opus, Claude Sonnet, GPT-OSS[/dim]\n")
+            req_refresh = f"Refreshes in {rst_req} • {rem_req:,} / {lim_req:,} requests remaining" if rem_req < lim_req else f"Refreshes in {rst_req} • Quota available"
+            tok_refresh = f"Refreshes in {rst_tok} • {rem_tok:,} / {lim_tok:,} TPM" if rem_tok < lim_tok else f"Refreshes in {rst_tok} • Quota available"
 
-        grl = self.data.get("groq_rate_limits", {})
-        rem_req = grl.get("remaining_requests", 1000)
-        lim_req = grl.get("limit_requests", 1000)
-        rst_req = grl.get("reset_requests", "24h")
-        req_pct = (rem_req / lim_req * 100.0) if lim_req > 0 else 100.0
+            self._render_quota_bar(
+                "Daily Request Limit Remaining",
+                req_pct,
+                req_refresh,
+                bar_len
+            )
+            self._render_quota_bar(
+                "Tokens Per Minute (TPM) Limit Remaining",
+                tok_pct,
+                tok_refresh,
+                bar_len
+            )
 
-        rem_tok = grl.get("remaining_tokens", 8000)
-        lim_tok = grl.get("limit_tokens", 8000)
-        rst_tok = grl.get("reset_tokens", "1m")
-        tok_pct = (rem_tok / lim_tok * 100.0) if lim_tok > 0 else 100.0
+        # 2. NVIDIA NIM MODELS (Shown if Nvidia key exists)
+        if keys.get("NVIDIA_API_KEY"):
+            console.print("[bold white]NVIDIA NIM MODELS[/bold white]")
+            console.print("  [dim]Models within this group: Nemotron 550B, Nemotron 30B, DeepSeek-R1[/dim]\n")
 
-        req_refresh = f"Refreshes in {rst_req} • {rem_req:,} / {lim_req:,} requests" if rem_req < lim_req else "Quota available"
-        tok_refresh = f"Refreshes in {rst_tok} • {rem_tok:,} / {lim_tok:,} TPM" if rem_tok < lim_tok else "Quota available"
+            nvc = self.data.get("nvidia_credits", {})
+            rem_c = nvc.get("remaining_credits", 1000)
+            lim_c = nvc.get("initial_credits", 1000)
+            c_pct = (rem_c / lim_c * 100.0) if lim_c > 0 else 100.0
 
-        self._render_quota_bar(
-            "Weekly Limit Remaining",
-            req_pct,
-            req_refresh,
-            bar_len
-        )
-        self._render_quota_bar(
-            "Five Hour Limit Remaining",
-            tok_pct,
-            tok_refresh,
-            bar_len
-        )
+            self._render_quota_bar(
+                "Evaluation Credits Remaining",
+                c_pct,
+                f"Refreshes with API key • {rem_c:,} / {lim_c:,} Credits remaining (1 Credit / call)",
+                bar_len
+            )
+            self._render_quota_bar(
+                "Rate Limit (Requests Per Minute) Remaining",
+                100.0,
+                "Refreshes in 1m • 40 RPM Developer Tier • Quota available",
+                bar_len
+            )
 
-        # 3. NVIDIA NIM MODELS
-        console.print("[bold white]NVIDIA NIM MODELS[/bold white]")
-        console.print("  [dim]Models within this group: Nemotron 550B, Nemotron 30B, DeepSeek-R1[/dim]\n")
+        # 3. GEMINI MODELS (Only shown if user has configured GEMINI_API_KEY)
+        if keys.get("GEMINI_API_KEY"):
+            console.print("[bold white]GEMINI MODELS[/bold white]")
+            console.print("  [dim]Models within this group: Gemini 2.5 Flash, Gemini 2.5 Pro[/dim]\n")
 
-        nvc = self.data.get("nvidia_credits", {})
-        rem_c = nvc.get("remaining_credits", 1000)
-        lim_c = nvc.get("initial_credits", 1000)
-        c_pct = (rem_c / lim_c * 100.0) if lim_c > 0 else 100.0
+            gem_stats = self.data.get("providers", {}).get("gemini", {})
+            gem_used = gem_stats.get("requests", 0)
+            gem_limit = 1500
+            gem_rem = max(0, gem_limit - gem_used)
+            gem_pct = (gem_rem / gem_limit * 100.0) if gem_limit > 0 else 100.0
 
-        self._render_quota_bar(
-            "Evaluation Credits Remaining",
-            c_pct,
-            f"{rem_c:,} / {lim_c:,} Credits remaining • 1 Credit per call",
-            bar_len
-        )
-        self._render_quota_bar(
-            "Five Hour Limit Remaining",
-            100.0,
-            "Quota available",
-            bar_len
-        )
+            self._render_quota_bar(
+                "Daily Request Limit Remaining (RPD)",
+                gem_pct,
+                f"Refreshes in 24h • {gem_rem:,} / {gem_limit:,} RPD • Quota available",
+                bar_len
+            )
+            self._render_quota_bar(
+                "Rate Limit Window Remaining (RPM)",
+                100.0,
+                "Refreshes in 1m • 15 RPM Free Tier • Quota available",
+                bar_len
+            )
+
+        # 4. CLAUDE AND OPENAI MODELS (Only shown if user has configured ANTHROPIC_API_KEY or OPENAI_API_KEY)
+        if keys.get("ANTHROPIC_API_KEY") or keys.get("OPENAI_API_KEY"):
+            console.print("[bold white]CLAUDE AND OPENAI MODELS[/bold white]")
+            console.print("  [dim]Models within this group: Claude 3.7 Sonnet, GPT-4o[/dim]\n")
+
+            self._render_quota_bar(
+                "Daily Request Limit Remaining",
+                100.0,
+                "Refreshes in 24h • Quota available",
+                bar_len
+            )
+            self._render_quota_bar(
+                "Tokens Per Minute (TPM) Limit Remaining",
+                100.0,
+                "Refreshes in 1m • Quota available",
+                bar_len
+            )
 
         # 4. Activity & Performance Summary
         total_reqs = self.data.get("total_requests", 0)

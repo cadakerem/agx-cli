@@ -40,21 +40,36 @@ class TestUsageQuotaBars(unittest.TestCase):
         self.assertIn("░", output)
 
     def test_render_usage_panel_groups(self):
-        """Verify that render_usage_panel prints all Antigravity model groups."""
+        """Verify that render_usage_panel prints configured groups and omits unconfigured ones."""
         buf = io.StringIO()
         test_console = Console(file=buf, legacy_windows=False, force_terminal=True, width=100)
 
-        with patch("usage.console", test_console):
+        # Case 1: Standard environment with Groq & Nvidia keys (Gemini not configured)
+        with patch("usage.console", test_console), \
+             patch("usage.get_configured_keys", return_value={"GROQ_API_KEY": "gsk_test", "NVIDIA_API_KEY": "nvapi_test", "GEMINI_API_KEY": None}):
+            self.tracker.render_usage_panel()
+
+        output = strip_ansi(buf.getvalue())
+        self.assertIn("GROQ LPU (GPT-OSS & QWEN) MODELS", output)
+        self.assertIn("NVIDIA NIM MODELS", output)
+        self.assertNotIn("GEMINI MODELS", output)
+        self.assertIn("Daily Request Limit Remaining", output)
+        self.assertIn("Tokens Per Minute (TPM) Limit Remaining", output)
+        self.assertIn("Evaluation Credits Remaining", output)
+        self.assertIn("TODAY'S USAGE SUMMARY", output)
+
+    def test_render_usage_panel_dynamic_gemini(self):
+        """Verify that Gemini models appear dynamically when GEMINI_API_KEY is configured."""
+        buf = io.StringIO()
+        test_console = Console(file=buf, legacy_windows=False, force_terminal=True, width=100)
+
+        with patch("usage.console", test_console), \
+             patch("usage.get_configured_keys", return_value={"GROQ_API_KEY": "gsk_test", "GEMINI_API_KEY": "AIzaSyTest"}):
             self.tracker.render_usage_panel()
 
         output = strip_ansi(buf.getvalue())
         self.assertIn("GEMINI MODELS", output)
-        self.assertIn("CLAUDE AND GPT MODELS", output)
-        self.assertIn("NVIDIA NIM MODELS", output)
-        self.assertIn("TODAY'S USAGE SUMMARY", output)
-        self.assertIn("Weekly Limit Remaining", output)
-        self.assertIn("Five Hour Limit Remaining", output)
-        self.assertIn("Evaluation Credits Remaining", output)
+        self.assertIn("Daily Request Limit Remaining (RPD)", output)
 
     def test_record_usage_and_credits(self):
         """Test recording usage decrements Nvidia credits and increments request count."""

@@ -30,16 +30,19 @@ def make_toolbar(agent: Agent):
     def toolbar():
         try:
             cols = shutil.get_terminal_size().columns
+            # Use cols - 3 to strictly prevent Windows console auto-wrap and ghost lines
+            line = "─" * max(10, cols - 3)
+
             mode_label = "auto" if agent.router.current_model == "auto" else "manual"
             model_label = agent.get_model_display_name()
             quota_label = agent.get_quota_display()
 
             raw_status = f"{mode_label} · {model_label} · {quota_label}"
-            line_len = max(0, cols - len(raw_status) - 3)
-            line = "─" * line_len
+            padding = max(0, cols - len(raw_status) - 4)
 
             return HTML(
-                f'<style fg="#555555">{line}</style> '
+                f'<style fg="#555555">{line}</style>\n'
+                f'{" " * padding}'
                 f'<style fg="#00d75f">{mode_label}</style>'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{model_label}</style>'
@@ -155,7 +158,7 @@ def run_interactive(agent: Agent):
 
     def get_prompt_message():
         cols = shutil.get_terminal_size().columns
-        line = "─" * (cols - 1)
+        line = "─" * max(10, cols - 3)
         return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
 
     while True:

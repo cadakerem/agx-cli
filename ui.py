@@ -41,6 +41,7 @@ SLASH_COMMAND_DEFS = {
     "/usage": "View live Groq & Nvidia API quota and limits",
     "/model": "Switch or inspect active model (/model <id>)",
     "/models": "List verified elite coding models table",
+    "/thought": "View full reasoning / chain-of-thought of the latest response",
     "/skills": "List all symlinked Obsidian agent skills",
     "/rules": "View active persistent rules from Obsidian AI-Brain",
     "/sessions": "List saved conversation sessions",
@@ -60,6 +61,8 @@ SLASH_ALIASES = {
     "/mo": "/model",
     "/mod": "/model",
     "/mods": "/models",
+    "/th": "/thought",
+    "/thought": "/thought",
     "/usa": "/usage",
     "/us": "/usage",
     "/sk": "/skills",
@@ -204,6 +207,7 @@ def print_help():
     table.add_row("/usage", "/usa, /us", "View live Groq & Nvidia API quota and limits")
     table.add_row("/models", "/mods", "List verified elite coding models table")
     table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
+    table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
     table.add_row("/skills", "/sk", "List all symlinked Obsidian agent skills")
     table.add_row("/rules", "/ru", "View active persistent rules from Obsidian AI-Brain")
     table.add_row("/sessions", "/ses", "List saved conversation sessions")
@@ -254,6 +258,27 @@ def print_history(agent, max_turns: int = 5):
         first_lines = " ".join([l.strip() for l in raw_content.splitlines() if l.strip()])[:90]
         table.add_row(role_styled, first_lines or "[tool call / execution]")
     console.print(table)
+
+def print_thought(agent):
+    reasoning = getattr(agent, "last_reasoning", "").strip()
+    if not reasoning:
+        console.print("[dim]No reasoning trace recorded for the latest response (model answered directly without chain-of-thought).[/dim]\n")
+        return
+
+    model_name = agent.get_model_display_name()
+    char_count = len(reasoning)
+    est_tokens = max(1, char_count // 4)
+
+    panel = Panel(
+        Markdown(reasoning),
+        title=f"[bold #6272a4]🧠 Chain-of-Thought / Reasoning Trace[/bold #6272a4] [dim]({model_name} • ~{est_tokens} tokens)[/dim]",
+        title_align="left",
+        border_style="#6272a4",
+        box=ROUNDED,
+        padding=(1, 2)
+    )
+    console.print(panel)
+    console.print()
 
 def print_models(current_model: str):
     table = Table(title="[bold green]Verified Elite Models (Strictly No 'Tırt' Models)[/bold green]", box=ROUNDED, border_style="green")
@@ -321,8 +346,10 @@ def print_rules():
     console.print(panel)
 
 class UIStreamHandler:
-    def __init__(self):
+    def __init__(self, verbose_thought: bool = False):
+        self.verbose_thought = verbose_thought
         self.reasoning_buffer = ""
+        self.last_thought_text = ""
         self.content_buffer = ""
         self.thought_start_time: Optional[float] = None
         self.tool_start_time: float = 0
@@ -395,26 +422,30 @@ class UIStreamHandler:
     def on_reasoning(self, chunk: str):
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         self.reasoning_buffer += clean_chunk
+        self.last_thought_text += clean_chunk
 
-        panel = Panel(
-            Text(self.reasoning_buffer, style="dim white"),
-            title="[dim cyan]Thinking[/dim cyan]",
-            title_align="left",
-            border_style="dim cyan",
-            box=ROUNDED
-        )
-
-        if self.thinking_live is None:
-            self.thinking_live = Live(
-                panel,
-                console=console,
-                transient=True,
-                refresh_per_second=12,
-                vertical_overflow="crop"
-            )
-            self.thinking_live.start()
+        if self.verbose_thought:
+            console.print(f"[dim italic #8be9fd]{clean_chunk}[/dim italic #8be9fd]", end="")
         else:
-            self.thinking_live.update(panel)
+            panel = Panel(
+                Text(self.reasoning_buffer, style="dim white"),
+                title="[dim cyan]Thinking[/dim cyan]",
+                title_align="left",
+                border_style="dim cyan",
+                box=ROUNDED
+            )
+
+            if self.thinking_live is None:
+                self.thinking_live = Live(
+                    panel,
+                    console=console,
+                    transient=True,
+                    refresh_per_second=12,
+                    vertical_overflow="crop"
+                )
+                self.thinking_live.start()
+            else:
+                self.thinking_live.update(panel)
 
     def on_content(self, chunk: str):
         # The thinking panel MUST vanish the moment real content starts streaming

@@ -20,6 +20,7 @@ from ui import (
     print_rules,
     print_sessions,
     print_history,
+    print_thought,
     create_prompt_session,
     UIStreamHandler,
     SLASH_COMMANDS,
@@ -110,17 +111,20 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             print_agx_customizations(agent)
         else:
             guide_prompt = f"<CUSTOMIZATION_QUERY>The user is asking about AGX / Antigravity customizations:\n{arg}\nProvide exact, practical guidance based on Rules.md, ~/.agents/skills, and agx-antigravity-asistan.md.</CUSTOMIZATION_QUERY>"
-            handler = UIStreamHandler()
+            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
             agent.run_turn(
-                user_prompt=guide_prompt,
-                on_token=handler.on_token,
-                on_thought=handler.on_thought,
+                user_input=guide_prompt,
+                on_content=handler.on_content,
+                on_reasoning=handler.on_reasoning,
                 on_tool_start=handler.on_tool_start,
                 on_tool_delta=handler.on_tool_delta,
                 on_tool_finish=handler.on_tool_finish,
-                on_route_selected=handler.on_route_selected
+                on_route_selected=handler.on_route_selected,
+                on_thinking_start=handler.start_thinking
             )
             handler.finish_turn()
+    elif cmd == "/thought":
+        print_thought(agent)
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":
@@ -184,15 +188,16 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             user_query = arg if arg else f"Explain how to use the {skill_match['name']} skill and what capabilities it provides."
             skill_prompt = f"<SKILL>The user has explicitly invoked the ({skill_match['name']}) skill. You must strictly follow the instructions in this skill to process their request. Path: {skill_match['path']}\nQuery: {user_query}</SKILL>"
 
-            handler = UIStreamHandler()
+            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
             agent.run_turn(
-                user_prompt=skill_prompt,
-                on_token=handler.on_token,
-                on_thought=handler.on_thought,
+                user_input=skill_prompt,
+                on_content=handler.on_content,
+                on_reasoning=handler.on_reasoning,
                 on_tool_start=handler.on_tool_start,
                 on_tool_delta=handler.on_tool_delta,
                 on_tool_finish=handler.on_tool_finish,
-                on_route_selected=handler.on_route_selected
+                on_route_selected=handler.on_route_selected,
+                on_thinking_start=handler.start_thinking
             )
             handler.finish_turn()
             return False
@@ -223,7 +228,7 @@ def run_interactive(agent: Agent):
                 continue
 
             # Run agent turn
-            handler = UIStreamHandler()
+            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
             try:
                 agent.run_turn(
                     user_input=user_input,
@@ -252,7 +257,7 @@ def run_print_mode(agent: Agent, prompt: str):
         handle_slash_command(prompt, agent)
         return
 
-    handler = UIStreamHandler()
+    handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
     try:
         agent.run_turn(
             user_input=prompt,
@@ -280,11 +285,13 @@ def main():
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
+    parser.add_argument("--verbose-thought", action="store_true", help="Stream full reasoning/chain-of-thought tokens directly to console.")
 
     args = parser.parse_args()
 
     router = LLMRouter(current_model=args.model)
     agent = Agent(router=router)
+    agent.verbose_thought = args.verbose_thought
 
     if args.resume:
         restored = agent.load_session()

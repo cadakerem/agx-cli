@@ -73,7 +73,7 @@ class LLMRouter:
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None
-    ) -> Tuple[str, List[Dict[str, Any]], str]:
+    ) -> Tuple[str, str, List[Dict[str, Any]], str]:
         last_user_prompt = ""
         for m in reversed(messages):
             if m.get("role") == "user":
@@ -188,8 +188,8 @@ class LLMRouter:
                 est_tokens = max(1, (len(last_user_prompt) + len(full_content) + len(full_reasoning)) // 4)
                 TRACKER.record_usage(provider, est_tokens)
 
-                logger.info(f"Inference successful with {model_id} (content_len={len(full_content)}, tools={len(final_tool_calls)})")
-                return full_content, final_tool_calls, model_id
+                logger.info(f"Inference successful with {model_id} (content_len={len(full_content)}, reasoning_len={len(full_reasoning)}, tools={len(final_tool_calls)})")
+                return full_content, full_reasoning, final_tool_calls, model_id
 
             except Exception as e:
                 last_error = e

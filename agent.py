@@ -63,9 +63,8 @@ class Agent:
         self.workspace = os.getcwd()
         self.last_resolved_model: Optional[str] = None
         self._system_prompt_cache: Optional[str] = None
-        self.session_id = session_id or datetime.now().strftime("session_%Y%m%d_%H%M%S")
-        self.session_file = SESSIONS_DIR / f"{self.session_id}.jsonl"
-        self.reset_session()
+        self.last_reasoning: str = ""
+        self.reset_session(session_id=session_id)
 
     def get_model_display_name(self) -> str:
         if self.router.current_model != "auto":
@@ -164,9 +163,10 @@ Active Workspace: {self.workspace}
         self._system_prompt_cache = prompt
         return prompt
 
-    def reset_session(self):
+    def reset_session(self, session_id: Optional[str] = None):
         self._system_prompt_cache = None
-        self.session_id = datetime.now().strftime("session_%Y%m%d_%H%M%S")
+        self.last_reasoning = ""
+        self.session_id = session_id or datetime.now().strftime("session_%Y%m%d_%H%M%S")
         self.session_file = SESSIONS_DIR / f"{self.session_id}.jsonl"
         self.messages = [
             {"role": "system", "content": self.build_system_prompt()}
@@ -222,6 +222,10 @@ Active Workspace: {self.workspace}
                     loaded_messages.insert(0, {"role": "system", "content": self.build_system_prompt(force_refresh=True)})
 
                 self.messages = loaded_messages
+                for m in reversed(loaded_messages):
+                    if m.get("role") == "assistant" and m.get("reasoning"):
+                        self.last_reasoning = m["reasoning"]
+                        break
                 if target != LATEST_SESSION_FILE:
                     self.session_id = target.stem
                     self.session_file = target
@@ -298,6 +302,7 @@ Active Workspace: {self.workspace}
         final_answer = ""
         resolved_model = self.router.current_model
         total_tokens = 0
+        turn_reasoning_pieces: List[str] = []
 
         def handle_route(model_id: str, reason: str):
             self.last_resolved_model = model_id
@@ -312,7 +317,7 @@ Active Workspace: {self.workspace}
                 on_thinking_start()
 
             # Call LLM through Router
-            content, tool_calls, resolved_model = self.router.stream_completion(
+            content, reasoning, tool_calls, resolved_model = self.router.stream_completion(
                 messages=self.messages,
                 tools=TOOL_SCHEMAS,
                 on_content=on_content,
@@ -321,6 +326,8 @@ Active Workspace: {self.workspace}
                 on_tool_delta=on_tool_delta
             )
             self.last_resolved_model = resolved_model
+            if reasoning:
+                turn_reasoning_pieces.append(reasoning)
 
             # Build assistant message object
             assistant_msg: Dict[str, Any] = {"role": "assistant"}
@@ -330,6 +337,9 @@ Active Workspace: {self.workspace}
                 total_tokens += len(content) // 4
             else:
                 assistant_msg["content"] = None
+
+            if reasoning:
+                assistant_msg["reasoning"] = reasoning
 
             if tool_calls:
                 assistant_msg["tool_calls"] = [
@@ -369,6 +379,9 @@ Active Workspace: {self.workspace}
             else:
                 self.messages.append(assistant_msg)
                 break
+
+        if turn_reasoning_pieces:
+            self.last_reasoning = "\n\n---\n\n".join(turn_reasoning_pieces)
 
         duration = time.time() - t0
         self.save_session()

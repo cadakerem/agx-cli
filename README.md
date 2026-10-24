@@ -25,6 +25,10 @@
   * **Full Live Mirroring:** Thoughts (`Thought for X.Xs`), tool execution indicators (`● Explored`, `● Edited`), and Markdown streams render on both the terminal and Telegram in real-time.
   * **🎙️ Voice Note Input (0 LLM Tokens):** Send voice memos from Telegram; transcribed in ~0.3s using Groq Whisper (`whisper-large-v3`) with zero LLM text token consumption.
   * **Thread-Safe Turn Locking:** Thread-safe interruption (`__REMOTE_ACTIVE__`) protects user input buffers (`_interrupted_input`) from cursor/prompt collisions.
+* **🛡️ Human-in-the-Loop Safety Shield & Dual Confirmation:**
+  * **Destructive Action Interception:** Detects high-risk shell commands (`rm -rf`, `del /f /s`, `git reset --hard`, `git clean -f`, `git push --force`, `taskkill`) and sensitive file overwrites (`.env`, `package.json`, `setup.py`, private keys).
+  * **Interactive Console Prompts:** Displays high-visibility warning panels in the terminal and requires explicit `[y/N]` confirmation before executing.
+  * **Telegram Inline Keyboards:** When operated remotely, pushes real-time `[✅ Onayla]` and `[❌ Reddet]` inline buttons to Telegram with 60-second timeout and instant callback query resolution.
 * **🎨 Vibrant High-Contrast Antigravity Typography:**
   * High-contrast **Dracula / OneDark** palette (`#f8f8f2` body prose, `#f1fa8c` warm yellow bold, `#50fa7b` neon green code, `#8be9fd` cyan numbering, `#bd93f9` purple headers).
   * Multi-level bullet indentation and full-width terminal dividers.
@@ -214,12 +218,14 @@ agx/
 ├── pacer.py         # Dracula/OneDark real-time Markdown streamer & typography
 ├── remote.py        # Concurrent Telegram bridge & Groq Whisper voice integration
 ├── router.py        # Smart intent classifier, credit shield & model fallback engine
+├── safety.py        # Human-in-the-loop safety classifier & approval dispatcher
 ├── subagent.py      # Qwen 27B read-only sub-agent delegation worker
 ├── symlinks.py      # NTFS junction manager for Obsidian rules & skills
 ├── tools.py         # Local tool implementations & function schemas
 ├── ui.py            # Rich terminal panels, autocomplete & live indicators
 ├── usage.py         # Session metrics tracker (TTFT, tok/s, credit usage)
 ├── test_remote.py   # Unit tests for Telegram remote bridge & concurrency
+├── test_safety.py   # Unit tests for safety interception & inline approvals
 └── test_subagent.py # Unit tests for subagent isolation & safety
 ```
 

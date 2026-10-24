@@ -10,6 +10,7 @@ from pathlib import Path
 from config import DEFAULT_MODEL
 from router import LLMRouter, RouterError
 from tools import TOOL_SCHEMAS, execute_tool
+from safety import is_critical_action, ask_confirmation_terminal
 from symlinks import get_system_rules, build_skills_summary
 from usage import TRACKER
 
@@ -141,10 +142,10 @@ def resolve_attached_files(text: str, workspace: str, max_lines_per_file: int = 
     return attached, "\n\n".join(blocks)
 
 class Agent:
-    def __init__(self, router: Optional[LLMRouter] = None, session_id: Optional[str] = None):
+    def __init__(self, router: Optional[LLMRouter] = None, session_id: Optional[str] = None, workspace: Optional[str] = None):
         self.router = router or LLMRouter(current_model=DEFAULT_MODEL)
         self.messages: List[Dict[str, Any]] = []
-        self.workspace = os.getcwd()
+        self.workspace = workspace or os.getcwd()
         self.last_resolved_model: Optional[str] = None
         self._system_prompt_cache: Optional[str] = None
         self.last_reasoning: str = ""
@@ -525,6 +526,7 @@ Active Workspace: {self.workspace}
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         on_thinking_start: Optional[Callable[[], None]] = None,
         on_attached_files: Optional[Callable[[List[str]], None]] = None,
+        confirmation_handler: Optional[Callable[[str, Dict[str, Any], str, str], bool]] = None,
         max_tool_iterations: int = 15
     ) -> Tuple[str, str, float, int]:
         """
@@ -598,6 +600,23 @@ Active Workspace: {self.workspace}
                     name = tc["name"]
                     args = tc["arguments"]
                     call_id = tc["id"]
+
+                    # Human-in-the-Loop Safety Check for Destructive / Critical Actions
+                    is_critical, risk_level, reason = is_critical_action(name, args, workspace=self.workspace)
+                    if is_critical:
+                        c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl))
+                        approved = c_handler(name, args, reason, risk_level)
+                        if not approved:
+                            cancel_msg = f"⚠️ GÜVENLİK İPTALİ: Bu kritik eylem kullanıcı tarafından onaylanmadı veya iptal edildi ('{reason}'). Eylem kesinlikle çalıştırılmadı."
+                            if on_tool_finish:
+                                on_tool_finish(name, cancel_msg)
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "name": name,
+                                "content": cancel_msg
+                            })
+                            continue
 
                     if on_tool_start:
                         on_tool_start(name, args)

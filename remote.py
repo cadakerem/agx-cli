@@ -115,6 +115,70 @@ class TelegramClient:
                 else:
                     pass
 
+    def send_message_with_keyboard(
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: Dict[str, Any],
+        parse_mode: Optional[str] = "Markdown"
+    ) -> Dict[str, Any]:
+        """Sends a message accompanied by an InlineKeyboardMarkup."""
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": reply_markup
+        }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        try:
+            return self._post("sendMessage", payload)
+        except RuntimeError as exc:
+            if parse_mode and ("parse" in str(exc).lower() or "400" in str(exc)):
+                payload.pop("parse_mode", None)
+                return self._post("sendMessage", payload)
+            raise
+
+    def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: Optional[Dict[str, Any]] = None,
+        parse_mode: Optional[str] = "Markdown"
+    ) -> Dict[str, Any]:
+        """Edits existing message text and optionally updates reply_markup."""
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        try:
+            return self._post("editMessageText", payload)
+        except RuntimeError as exc:
+            if parse_mode and ("parse" in str(exc).lower() or "400" in str(exc)):
+                payload.pop("parse_mode", None)
+                try:
+                    return self._post("editMessageText", payload)
+                except Exception:
+                    return {}
+            return {}
+        except Exception:
+            return {}
+
+    def answer_callback_query(self, callback_query_id: str, text: Optional[str] = None):
+        """Acknowledges an inline keyboard callback query."""
+        payload: Dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        try:
+            self._post("answerCallbackQuery", payload, timeout=5)
+        except Exception:
+            pass
+
     def get_updates(self, offset: Optional[int] = None, timeout: int = 2) -> List[Dict[str, Any]]:
         payload: Dict[str, Any] = {"timeout": timeout, "limit": 20}
         if offset is not None:
@@ -150,6 +214,7 @@ class TelegramRemoteBridge:
         self.stop_requested = threading.Event()
         self.worker_thread: Optional[threading.Thread] = None
         self.bot_info: Dict[str, Any] = {}
+        self._pending_approvals: Dict[str, Dict[str, Any]] = {}
 
     def is_active(self) -> bool:
         """Returns True if the background bridge thread is alive and running."""
@@ -231,6 +296,38 @@ class TelegramRemoteBridge:
                 updates = self.client.get_updates(offset=last_offset, timeout=2)
                 for u in updates:
                     last_offset = u["update_id"] + 1
+
+                    # Handle Inline Keyboard Callback Queries (Approve / Reject actions)
+                    cb = u.get("callback_query")
+                    if cb:
+                        cb_id = cb.get("id")
+                        cb_data = cb.get("data", "")
+                        from_user = cb.get("from", {})
+                        from_id = from_user.get("id")
+                        if from_id not in self.allowed_chat_ids:
+                            self.client.answer_callback_query(cb_id, text="⛔ Yetkisiz işlem.")
+                            continue
+
+                        if cb_data.startswith("appr:") or cb_data.startswith("rejc:"):
+                            action, req_id = cb_data.split(":", 1)
+                            approved = (action == "appr")
+                            if req_id in self._pending_approvals:
+                                item = self._pending_approvals[req_id]
+                                item["approved"] = approved
+                                item["event"].set()
+
+                                ans_text = "✔ Onaylandı, işlem yürütülüyor..." if approved else "✖ İptal Edildi, işlem durduruldu."
+                                self.client.answer_callback_query(cb_id, text=ans_text)
+
+                                cb_msg = cb.get("message", {})
+                                m_chat_id = cb_msg.get("chat", {}).get("id")
+                                m_id = cb_msg.get("message_id")
+                                if m_chat_id and m_id:
+                                    status_badge = "\n\n✅ *ONAYLANDI (Çalıştırılıyor...)*" if approved else "\n\n❌ *REDDEDİLDİ (İşlem iptal edildi)*"
+                                    new_text = item.get("text", "") + status_badge
+                                    self.client.edit_message_text(m_chat_id, m_id, new_text, reply_markup=None)
+                        continue
+
                     msg = u.get("message")
                     if not msg:
                         continue
@@ -481,6 +578,78 @@ class TelegramRemoteBridge:
         except Exception:
             return None
 
+    def request_approval(
+        self,
+        chat_id: int,
+        name: str,
+        args: Dict[str, Any],
+        reason: str,
+        risk_level: str = "HIGH",
+        timeout: float = 60.0
+    ) -> bool:
+        """
+        Sends an Inline Keyboard with Approve / Reject buttons to Telegram and waits for user decision.
+        """
+        import uuid
+        req_id = uuid.uuid4().hex[:8]
+        raw_target = str(args.get("command") or args.get("path") or name)
+        if len(raw_target) > 120:
+            target_str = raw_target[:117] + "..."
+        else:
+            target_str = raw_target
+
+        risk_badge = "🔴 *KRİTİK EYLEM*" if risk_level == "CRITICAL" else "🟡 *YÜKSEK RİSK*"
+        prompt_text = (
+            f"🛡️ *GÜVENLİK ONAYI GEREKİYOR*\n\n"
+            f"• *Araç*: `{name}`\n"
+            f"• *Risk Seviyesi*: {risk_badge}\n"
+            f"• *Neden*: _{reason}_\n"
+            f"• *Hedef*: `{target_str}`\n\n"
+            f"⚠️ _Bu eylemin çalıştırılmasına onay veriyor musunuz? (60s zaman aşımı)_"
+        )
+
+        keyboard = {
+            "inline_keyboard": [
+                [
+                    {"text": "✅ Onayla (Çalıştır)", "callback_data": f"appr:{req_id}"},
+                    {"text": "❌ Reddet (İptal)", "callback_data": f"rejc:{req_id}"}
+                ]
+            ]
+        }
+
+        ev = threading.Event()
+        item = {
+            "event": ev,
+            "approved": False,
+            "text": prompt_text
+        }
+        self._pending_approvals[req_id] = item
+
+        console.print(f"[bold yellow]⚠️  Telegram onayı bekleniyor: {name} (Risk: {risk_level}, ID: {req_id})...[/bold yellow]")
+
+        try:
+            res = self.client.send_message_with_keyboard(chat_id, prompt_text, keyboard)
+            msg_id = res.get("result", {}).get("message_id")
+
+            signaled = ev.wait(timeout=timeout)
+            if not signaled:
+                console.print(f"[bold red]⏰ Telegram onay süresi doldu ({req_id}). Otomatik iptal edildi.[/bold red]")
+                if msg_id:
+                    timeout_text = prompt_text + "\n\n⏰ *Süre Doldu (Otomatik İptal)*"
+                    self.client.edit_message_text(chat_id, msg_id, timeout_text, reply_markup=None)
+                return False
+
+            approved = item.get("approved", False)
+            res_str = "ONAYLANDI" if approved else "REDDEDİLDİ"
+            color = "green" if approved else "red"
+            console.print(f"[bold {color}]✔ Telegram onay sonucu: {res_str}[/bold {color}]")
+            return approved
+        except Exception as e:
+            console.print(f"[bold red]Telegram onay mekanizması hatası:[/bold red] {e}")
+            return False
+        finally:
+            self._pending_approvals.pop(req_id, None)
+
     def _handle_prompt(self, chat_id: int, prompt: str):
         if hasattr(self.agent, "turn_lock"):
             if not self.agent.turn_lock.acquire(blocking=False):
@@ -567,6 +736,9 @@ class TelegramRemoteBridge:
                 f_list = ", ".join([os.path.basename(f) for f in files])
                 self.client.send_message(chat_id, f"📎 *Bağlam yüklendi*: `{f_list}`")
 
+            def on_confirm(t_name: str, t_args: dict, t_reason: str, t_risk: str = "HIGH") -> bool:
+                return self.request_approval(chat_id, t_name, t_args, t_reason, risk_level=t_risk)
+
             try:
                 answer, model_used, dur, tokens = self.agent.run_turn(
                     user_input=prompt,
@@ -577,7 +749,8 @@ class TelegramRemoteBridge:
                     on_tool_delta=on_tool_delta,
                     on_route_selected=on_route,
                     on_thinking_start=on_thinking,
-                    on_attached_files=on_attached
+                    on_attached_files=on_attached,
+                    confirmation_handler=on_confirm
                 )
                 handler.finish_turn()
 

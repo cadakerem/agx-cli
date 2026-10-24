@@ -2,7 +2,7 @@ import json
 import logging
 import time
 from typing import Optional, Callable, Dict, Any, List
-from tools import tool_read_file, tool_list_dir, tool_run_command, tool_search_web, tool_fetch_url, SUBAGENT_SCHEMAS
+from tools import tool_read_file, tool_list_dir, tool_run_command, tool_search_web, tool_fetch_url, tool_search_files, SUBAGENT_SCHEMAS
 
 logger = logging.getLogger("agx_subagent")
 
@@ -11,9 +11,9 @@ Role: {role}
 Workspace: {workspace}
 
 Directives:
-1. You have strictly READ-ONLY tools: 'read_file', 'list_dir', 'run_command', 'search_web', 'fetch_url'.
+1. You have strictly READ-ONLY tools: 'read_file', 'list_dir', 'search_files', 'run_command', 'search_web', 'fetch_url'.
 2. You CANNOT create, modify, or delete files. Any attempts to write or edit files will fail.
-3. Your purpose is to investigate, locate information, read files/logs, search online documentation, or synthesize answers for the parent agent.
+3. Your purpose is to investigate, locate information, regex search files, read logs, or search online documentation for the parent agent.
 4. Execute 1 to 3 targeted tool calls to gather the necessary facts, then synthesize a concise, structured final report.
 5. Do NOT repeat huge verbatim file dumps; distill the exact findings, file paths, line numbers, error traces, or logic relevant to the task.
 """
@@ -107,6 +107,8 @@ def run_subagent(
                     res = tool_search_web(query=args.get("query", ""), max_results=args.get("max_results", 5))
                 elif name == "fetch_url":
                     res = tool_fetch_url(url=args.get("url", ""), max_length=args.get("max_length", 4000))
+                elif name == "search_files":
+                    res = tool_search_files(pattern=args.get("pattern", ""), path=args.get("path", workspace), max_matches=args.get("max_matches", 30))
                 else:
                     res = f"Error: Tool '{name}' is strictly disallowed for read-only sub-agents."
 

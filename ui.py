@@ -695,7 +695,7 @@ class UIStreamHandler:
         if len(preview) > 65:
             preview = preview[:62] + "..."
 
-        verb = "Running" if name == "run_command" else "Exploring" if name in ["read_file", "list_dir"] else "Searching web" if name == "search_web" else "Fetching" if name == "fetch_url" else "Delegating to" if name == "invoke_subagent" else "Preparing"
+        verb = "Running" if name == "run_command" else "Exploring" if name in ["read_file", "list_dir"] else "Searching files" if name == "search_files" else "Searching web" if name == "search_web" else "Fetching" if name == "fetch_url" else "Delegating to" if name == "invoke_subagent" else "Preparing"
         msg = f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{name}[/white] [dim]{preview}...[/dim]"
 
         if self.tool_live is None:
@@ -745,6 +745,9 @@ class UIStreamHandler:
         elif name == "search_web":
             verb = "Searching web"
             raw_detail = args.get("query", "")
+        elif name == "search_files":
+            verb = "Searching files"
+            raw_detail = args.get("pattern", "")
         elif name == "fetch_url":
             verb = "Fetching URL"
             raw_detail = args.get("url", "")
@@ -821,6 +824,9 @@ class UIStreamHandler:
         elif name == "search_web":
             dot_color = "bold cyan"
             verb = "Searched web"
+        elif name == "search_files":
+            dot_color = "bold green"
+            verb = "Searched"
         elif name == "fetch_url":
             dot_color = "bold cyan"
             verb = "Fetched URL"

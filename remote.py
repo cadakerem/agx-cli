@@ -711,12 +711,13 @@ class TelegramRemoteBridge:
                     "edit_file": "🔨",
                     "run_command": "⚡",
                     "list_dir": "📂",
+                    "search_files": "🔎",
                     "search_web": "🌐",
                     "fetch_url": "🔗",
                     "invoke_subagent": "🤖"
                 }
                 icon = icon_map.get(name, "⚙️")
-                raw_target = str(args.get("path") or args.get("command") or args.get("query") or args.get("url") or "")
+                raw_target = str(args.get("path") or args.get("command") or args.get("query") or args.get("pattern") or args.get("url") or "")
                 if name == "invoke_subagent":
                     role = args.get("role", "Worker")
                     task_str = args.get("task", "")[:35]

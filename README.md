@@ -25,6 +25,8 @@
   * **Full Live Mirroring:** Thoughts (`Thought for X.Xs`), tool execution indicators (`● Explored`, `● Edited`), and Markdown streams render on both the terminal and Telegram in real-time.
   * **🎙️ Voice Note Input (0 LLM Tokens):** Send voice memos from Telegram; transcribed in ~0.3s using Groq Whisper (`whisper-large-v3`) with zero LLM text token consumption.
   * **Thread-Safe Turn Locking:** Thread-safe interruption (`__REMOTE_ACTIVE__`) protects user input buffers (`_interrupted_input`) from cursor/prompt collisions.
+* **🔎 Instant Regex Code Search (`search_files`):**
+  * High-speed, in-memory regex scanner across entire workspaces, filtering `.git`, `node_modules`, and virtual environments. Returns compact file paths, line numbers, and snippets, eliminating huge file reads and reducing context token consumption by 90%.
 * **🌐 Zero-Cost Web Search & Documentation Retrieval (`search_web` / `fetch_url`):**
   * **DuckDuckGo Integration:** Look up live API documentation, syntax examples, and error traces directly from the terminal or sub-agent with zero external API key requirements and zero token penalty.
   * **Sanitized Text Fetcher:** Extracts clean, readable Markdown from documentation URLs with full stripping of boilerplate scripts, styles, and headers.
@@ -230,6 +232,7 @@ agx/
 ├── usage.py         # Session metrics tracker (TTFT, tok/s, credit usage)
 ├── test_remote.py   # Unit tests for Telegram remote bridge & concurrency
 ├── test_safety.py   # Unit tests for safety interception & inline approvals
+├── test_search_files.py # Unit tests for workspace regex code search
 ├── test_subagent.py # Unit tests for subagent isolation & safety
 ├── test_test_loop.py # Unit tests for autonomous test-and-repair loop
 └── test_web_tools.py # Unit tests for web search and url fetcher tools

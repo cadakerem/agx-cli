@@ -208,6 +208,63 @@ def tool_fetch_url(url: str, max_length: int = 4000) -> str:
         clean_text = clean_text[:max_length] + f"\n\n... [Content truncated at {max_length} characters]"
     return clean_text
 
+def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30) -> str:
+    """
+    Fast regex search across files in path (filters out .git, node_modules, .venv, etc.).
+    Returns compact matching file paths, line numbers, and matching lines.
+    """
+    import re
+    from pathlib import Path
+
+    p = Path(path).resolve()
+    if not p.exists():
+        return f"Error: Path '{path}' does not exist."
+
+    try:
+        regex = re.compile(pattern, re.IGNORECASE)
+    except Exception as e:
+        return f"Error: Invalid regex pattern '{pattern}': {e}"
+
+    ignored_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".agx", ".gemini", "dist", "build", ".next", ".cache"}
+    matches = []
+    files_scanned = 0
+
+    target_files = [p] if p.is_file() else p.rglob("*")
+
+    for f in target_files:
+        if not f.is_file():
+            continue
+        if any(part in ignored_dirs for part in f.parts):
+            continue
+        try:
+            if f.stat().st_size > 1_500_000:
+                continue
+            files_scanned += 1
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            for idx, line in enumerate(lines, 1):
+                if regex.search(line):
+                    try:
+                        rel = f.relative_to(p)
+                    except Exception:
+                        rel = f.name
+                    matches.append(f"{rel}:{idx}: {line.strip()[:120]}")
+                    if len(matches) >= max_matches:
+                        break
+        except Exception:
+            continue
+
+        if len(matches) >= max_matches:
+            break
+
+    if not matches:
+        return f"No matches found for pattern '{pattern}' across {files_scanned} files in '{path}'."
+
+    res = [f"Found {len(matches)} match(es) for pattern '{pattern}' (scanned {files_scanned} files):"]
+    res.extend(matches)
+    if len(matches) >= max_matches:
+        res.append(f"... (truncated at {max_matches} matches)")
+    return "\n".join(res)
+
 # Read-only schemas permitted for Sub-Agents (No write/edit or sub-agent nesting)
 SUBAGENT_SCHEMAS = [
     {
@@ -280,6 +337,22 @@ SUBAGENT_SCHEMAS = [
                     "max_length": {"type": "integer", "description": "Max character length (default: 4000)."}
                 },
                 "required": ["url"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": "Fast regex search across workspace files. Returns matching file paths and line numbers without full file reads.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Regex pattern to search for."},
+                    "path": {"type": "string", "description": "Search directory path (default: '.')."},
+                    "max_matches": {"type": "integer", "description": "Max matching lines (default: 30)."}
+                },
+                "required": ["pattern"]
             }
         }
     }
@@ -412,6 +485,22 @@ TOOL_SCHEMAS = [
                 "required": ["url"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": "Fast regex search across workspace files. Returns matching file paths and line numbers without full file reads.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Regex pattern to search for."},
+                    "path": {"type": "string", "description": "Search directory path (default: '.')."},
+                    "max_matches": {"type": "integer", "description": "Max matching lines (default: 30)."}
+                },
+                "required": ["pattern"]
+            }
+        }
     }
 ]
 
@@ -455,6 +544,12 @@ def execute_tool(
             return tool_fetch_url(
                 url=arguments.get("url", ""),
                 max_length=arguments.get("max_length", 4000)
+            )
+        elif name == "search_files":
+            return tool_search_files(
+                pattern=arguments.get("pattern", ""),
+                path=arguments.get("path", workspace),
+                max_matches=arguments.get("max_matches", 30)
             )
         elif name == "invoke_subagent":
             from subagent import run_subagent

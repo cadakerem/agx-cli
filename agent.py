@@ -228,7 +228,8 @@ Active Workspace: {self.workspace}
 {skills}
 
 [TOOL USE GUIDELINES]
-- You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir, search_web, fetch_url, invoke_subagent.
+- You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir, search_files, search_web, fetch_url, invoke_subagent.
+- Use search_files to quickly regex search code across the workspace without reading entire files.
 - Use search_web to look up API docs, syntax examples, or error messages from DuckDuckGo.
 - Use fetch_url to read online documentation or web specs.
 - Always inspect files before modifying them.

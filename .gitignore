@@ -4,3 +4,7 @@ rules/
 __pycache__/
 *.pyc
 .agx/
+*.json
+*.env
+*.log
+*.token

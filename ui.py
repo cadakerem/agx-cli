@@ -24,6 +24,7 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.formatted_text import HTML
 from prompt_toolkit.styles import Style
 from prompt_toolkit.filters import to_filter
+from prompt_toolkit.layout.containers import Window
 
 from config import HISTORY_FILE, VERIFIED_CODING_MODELS
 from symlinks import load_skills, get_system_rules
@@ -1471,8 +1472,25 @@ def create_prompt_session(
     # Prevent default buffer window from expanding to the full terminal height,
     # ensuring the toolbar sits snugly inline right under the prompt!
     try:
-        win = session.layout.container.children[0].content.children[1].content
-        win.dont_extend_height = to_filter(True)
+        def _find_default_buffer_window(container):
+            for c in getattr(container, 'children', []):
+                res = _find_default_buffer_window(c)
+                if res:
+                    return res
+            if hasattr(container, 'get_container'):
+                return _find_default_buffer_window(container.get_container())
+            if hasattr(container, 'content'):
+                res = _find_default_buffer_window(container.content)
+                if res:
+                    return res
+            if isinstance(container, Window) and hasattr(getattr(container, 'content', None), 'buffer'):
+                if getattr(container.content.buffer, 'name', None) == 'DEFAULT_BUFFER':
+                    return container
+            return None
+
+        win = _find_default_buffer_window(session.layout.container)
+        if win:
+            win.dont_extend_height = to_filter(True)
     except Exception:
         pass
 

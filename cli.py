@@ -517,10 +517,13 @@ def run_interactive(agent: Agent):
     session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent), workspace=agent.workspace, agent=agent)
     print_banner(agent.router.current_model, agent.workspace)
 
-    def get_prompt_message():
+    def print_turn_divider():
         cols = shutil.get_terminal_size().columns
         line = "─" * max(10, cols - 3)
-        return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
+        console.print(f"[dim]{line}[/dim]")
+
+    prompt_msg = HTML('<style fg="#00d7ff"><b>&gt; </b></style>')
+    print_turn_divider()
 
     last_ctrl_c = 0.0
 
@@ -530,7 +533,7 @@ def run_interactive(agent: Agent):
             if pre_fill:
                 agent._interrupted_input = ""
 
-            raw_input = session.prompt(get_prompt_message, default=pre_fill)
+            raw_input = session.prompt(prompt_msg, default=pre_fill)
             if raw_input == "__EXIT__":
                 console.print("\n[dim]Session closed.[/dim]")
                 break
@@ -554,6 +557,7 @@ def run_interactive(agent: Agent):
                 should_exit = handle_slash_command(user_input, agent)
                 if should_exit:
                     break
+                print_turn_divider()
                 continue
 
             # Run agent turn
@@ -589,6 +593,7 @@ def run_interactive(agent: Agent):
             finally:
                 if hasattr(agent, "turn_lock"):
                     agent.turn_lock.release()
+                print_turn_divider()
 
         except KeyboardInterrupt:
             now = time.time()

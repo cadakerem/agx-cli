@@ -57,7 +57,6 @@ class TestUsageQuotaBars(unittest.TestCase):
         self.assertIn("Daily Request Limit Remaining", output)
         self.assertIn("Tokens Per Minute (TPM) Limit Remaining", output)
         self.assertIn("Evaluation Credits Remaining", output)
-        self.assertIn("Today's Activity", output)
 
     def test_render_usage_panel_dynamic_gemini(self):
         """Verify that Gemini models appear dynamically when GEMINI_API_KEY is configured."""

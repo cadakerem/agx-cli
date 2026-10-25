@@ -295,27 +295,10 @@ class UsageTracker:
                 bar_len
             ))
 
-        # Activity & Performance summary footer inside the dashboard
-        total_reqs = self.data.get("total_requests", 0)
-        total_toks = self.data.get("total_tokens", 0)
-        providers_summary = ", ".join(f"{p.upper()}: {s.get('requests', 0)} req" for p, s in self.data.get("providers", {}).items())
-        date_str = self.data.get("date", "Today")
-
-        if body:
-            body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
-        body.append(f"  [dim]📈 [bold yellow]Today's Activity:[/bold yellow] {total_reqs:,} calls • {total_toks:,} tok ({providers_summary})[/dim]")
-
-        sm = self.session_metrics
-        turns = sm.get("turns", 0)
-        if turns > 0 and sm.get("ttft_samples") and sm.get("speed_samples"):
-            avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])
-            avg_speed = sum(sm["speed_samples"]) / len(sm["speed_samples"])
-            body.append(f"  [dim]⚡ [bold cyan]Live Session Performance:[/bold cyan] {turns} turns • Avg TTFT: {avg_ttft:.1f}ms • Speed: {avg_speed:.1f} tok/s[/dim]")
-
         panel = Panel(
             "\n".join(body),
             title="[bold cyan]📊 AGX Cloud Quota & Rate Limits[/bold cyan]",
-            subtitle="[dim]Tip: Switch models with '/model' or inspect credentials with '/keys'[/dim]",
+            subtitle="[dim]Tip: Switch with '/model' • Manage with '/keys'[/dim]",
             box=ROUNDED,
             border_style="cyan",
             expand=False,

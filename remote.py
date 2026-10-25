@@ -536,7 +536,6 @@ class TelegramRemoteBridge:
                     f"`[{_tg_bar(100.0)}] 100.00%`\n"
                 )
 
-            sections.append(f"📈 *Today's Total*: {TRACKER.data.get('total_requests', 0)} calls • {TRACKER.data.get('total_tokens', 0):,} tok")
 
             if sm.get("ttft_samples"):
                 avg_ttft = sum(sm["ttft_samples"]) / len(sm["ttft_samples"])

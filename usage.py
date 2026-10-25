@@ -275,7 +275,66 @@ class UsageTracker:
                 bar_len
             ))
 
-        # 4. CLAUDE AND OPENAI MODELS (Only shown if user has configured ANTHROPIC_API_KEY or OPENAI_API_KEY)
+        # 4. OPENROUTER (:free Community Tier)
+        if keys.get("OPENROUTER_API_KEY"):
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("🌐 [bold cyan]OPENROUTER CLOUD (:free models)[/bold cyan] [dim](deepseek-r1:free, qwen-2.5-coder:free)[/dim]\n")
+
+            body.extend(self._format_quota_block(
+                "Daily Free Tier Quota Remaining",
+                100.0,
+                "Refreshes in 24h • 200 Requests / day • Quota available",
+                bar_len
+            ))
+            body.append("")
+            body.extend(self._format_quota_block(
+                "Rate Limit Window Remaining (RPM)",
+                100.0,
+                "Refreshes in 1m • 20 RPM Free Tier • Quota available",
+                bar_len
+            ))
+
+        # 5. GITHUB MODELS (Azure AI Free Tier)
+        if keys.get("GITHUB_TOKEN"):
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("🐙 [bold white]GITHUB MODELS (AZURE AI)[/bold white] [dim](gpt-4o, o3-mini, phi-4)[/dim]\n")
+
+            body.extend(self._format_quota_block(
+                "Daily Free Tier Quota Remaining",
+                100.0,
+                "Refreshes in 24h • 50 RPD Free with GitHub PAT",
+                bar_len
+            ))
+
+        # 6. MISTRAL CODESTRAL
+        if keys.get("MISTRAL_API_KEY"):
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("⚡ [bold yellow]MISTRAL CODESTRAL CLOUD[/bold yellow] [dim](codestral-latest)[/dim]\n")
+
+            body.extend(self._format_quota_block(
+                "Developer Free Tier Quota",
+                100.0,
+                "Refreshes in 1m • Specialized FIM Coding • Quota available",
+                bar_len
+            ))
+
+        # 7. OLLAMA LOCAL
+        if keys.get("OLLAMA_BASE_URL"):
+            if body:
+                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
+            body.append("💻 [bold magenta]OLLAMA LOCAL (OFFLINE)[/bold magenta] [dim](qwen2.5-coder:7b)[/dim]\n")
+
+            body.extend(self._format_quota_block(
+                "Hardware Resource Allocation",
+                100.0,
+                "100% Offline Local Inference • Zero Rate Limits",
+                bar_len
+            ))
+
+        # 8. CLAUDE AND OPENAI MODELS (Only shown if user has configured ANTHROPIC_API_KEY or OPENAI_API_KEY)
         if keys.get("ANTHROPIC_API_KEY") or keys.get("OPENAI_API_KEY"):
             if body:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")

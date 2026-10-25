@@ -529,6 +529,27 @@ class TelegramRemoteBridge:
                     f"`[{_tg_bar(100.0)}] 100.00%` (1,500 RPD)\n"
                 )
 
+            if KEYS.get("OPENROUTER_API_KEY"):
+                sections.append(
+                    "*OPENROUTER (:free)*\n"
+                    "• Daily Requests (Resets in 24h):\n"
+                    f"`[{_tg_bar(100.0)}] 100.00%` (200 RPD)\n"
+                )
+
+            if KEYS.get("GITHUB_TOKEN"):
+                sections.append(
+                    "*GITHUB MODELS (AZURE AI)*\n"
+                    "• Daily Requests (Resets in 24h):\n"
+                    f"`[{_tg_bar(100.0)}] 100.00%` (50 RPD)\n"
+                )
+
+            if KEYS.get("MISTRAL_API_KEY"):
+                sections.append(
+                    "*MISTRAL CODESTRAL*\n"
+                    "• Rate Limit (Resets in 1m):\n"
+                    f"`[{_tg_bar(100.0)}] 100.00%`\n"
+                )
+
             if KEYS.get("ANTHROPIC_API_KEY") or KEYS.get("OPENAI_API_KEY"):
                 sections.append(
                     "*CLAUDE & OPENAI MODELS*\n"

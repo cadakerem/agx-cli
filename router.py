@@ -50,10 +50,24 @@ class LLMRouter:
     def _init_clients(self):
         for provider_name, cfg in PROVIDERS.items():
             api_key = cfg.get("api_key")
+            base_url = cfg.get("base_url")
+            if provider_name == "ollama":
+                try:
+                    self.clients[provider_name] = OpenAI(
+                        base_url=base_url or "http://localhost:11434/v1",
+                        api_key="ollama",
+                        timeout=30.0,
+                        max_retries=1
+                    )
+                    logger.info(f"Initialized client for provider: {provider_name}")
+                except Exception:
+                    pass
+                continue
+
             if api_key and not api_key.startswith("buraya_"):
                 try:
                     self.clients[provider_name] = OpenAI(
-                        base_url=cfg["base_url"],
+                        base_url=base_url,
                         api_key=api_key,
                         timeout=40.0,
                         max_retries=1
@@ -66,7 +80,18 @@ class LLMRouter:
         for m in VERIFIED_CODING_MODELS:
             if m["id"] == model_id:
                 return m["provider"]
-        if "nvidia" in model_id.lower() or "nemotron" in model_id.lower():
+        m_lower = model_id.lower()
+        if m_lower.startswith("gemini/") or "gemini" in m_lower:
+            return "gemini"
+        if m_lower.startswith("openrouter/") or "openrouter" in m_lower:
+            return "openrouter"
+        if m_lower.startswith("github/") or "github" in m_lower:
+            return "github"
+        if m_lower.startswith("mistral/") or "codestral" in m_lower:
+            return "mistral"
+        if m_lower.startswith("ollama/") or "ollama" in m_lower:
+            return "ollama"
+        if "nvidia" in m_lower or "nemotron" in m_lower:
             return "nvidia"
         return "groq"
 
@@ -134,8 +159,20 @@ class LLMRouter:
                 if provider == "nvidia" and "nemotron" in model_id.lower():
                     extra_body["chat_template_kwargs"] = {"enable_thinking": True}
 
+                api_model = model_id
+                if provider == "gemini" and model_id.startswith("gemini/"):
+                    api_model = model_id[7:]
+                elif provider == "openrouter" and model_id.startswith("openrouter/"):
+                    api_model = model_id[11:]
+                elif provider == "github" and model_id.startswith("github/"):
+                    api_model = model_id[7:]
+                elif provider == "mistral" and (model_id.startswith("mistral/") or model_id.startswith("codestral/")):
+                    api_model = model_id.split("/", 1)[-1]
+                elif provider == "ollama" and model_id.startswith("ollama/"):
+                    api_model = model_id[7:]
+
                 kwargs = {
-                    "model": model_id,
+                    "model": api_model,
                     "messages": messages,
                     "temperature": 0.2,
                     "max_tokens": 4096,

@@ -153,6 +153,54 @@ AVAILABLE_MODELS = [
         "provider": "NVIDIA",
         "params": "30B",
         "desc": "Very Fast • Chain-of-Thought & Lightweight Logic"
+    },
+    {
+        "num": "6",
+        "id": "gemini/gemini-2.5-flash",
+        "name": "Google Gemini 2.5 Flash",
+        "provider": "GEMINI",
+        "params": "Flash",
+        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context Window"
+    },
+    {
+        "num": "7",
+        "id": "openrouter/deepseek/deepseek-r1:free",
+        "name": "OpenRouter DeepSeek R1 (:free)",
+        "provider": "OPENROUTER",
+        "params": "671B MoE",
+        "desc": "Open-Source Reasoning Champion • Free Community Tier"
+    },
+    {
+        "num": "8",
+        "id": "openrouter/qwen/qwen-2.5-coder-32b-instruct:free",
+        "name": "OpenRouter Qwen 2.5 Coder 32B (:free)",
+        "provider": "OPENROUTER",
+        "params": "32B",
+        "desc": "Specialized Coding & Code Generation • Free Community Tier"
+    },
+    {
+        "num": "9",
+        "id": "github/gpt-4o",
+        "name": "GitHub Models GPT-4o",
+        "provider": "GITHUB",
+        "params": "GPT-4o",
+        "desc": "Azure AI Free Developer Tier (50 RPD) with GitHub PAT"
+    },
+    {
+        "num": "10",
+        "id": "mistral/codestral-latest",
+        "name": "Mistral Codestral",
+        "provider": "MISTRAL",
+        "params": "22B",
+        "desc": "Fill-In-The-Middle & Specialized Code Architecture"
+    },
+    {
+        "num": "11",
+        "id": "ollama/qwen2.5-coder:7b",
+        "name": "Ollama Local (qwen2.5-coder:7b)",
+        "provider": "OLLAMA",
+        "params": "7B",
+        "desc": "100% Offline Local Inference (Requires Ollama on localhost:11434)"
     }
 ]
 
@@ -526,13 +574,16 @@ def print_keys_status(workspace: Optional[str] = None):
     tracked = [
         ("Groq (LPU)", "GROQ_API_KEY"),
         ("Nvidia NIM", "NVIDIA_API_KEY"),
+        ("Google Gemini", "GEMINI_API_KEY"),
+        ("OpenRouter", "OPENROUTER_API_KEY"),
+        ("GitHub Models", "GITHUB_TOKEN"),
+        ("Mistral / Codestral", "MISTRAL_API_KEY"),
+        ("Ollama (Local URL)", "OLLAMA_BASE_URL"),
         ("Telegram Bot", "TELEGRAM_BOT_TOKEN"),
         ("OpenAI", "OPENAI_API_KEY"),
         ("Anthropic", "ANTHROPIC_API_KEY"),
-        ("Google Gemini", "GEMINI_API_KEY"),
-        ("OpenRouter", "OPENROUTER_API_KEY"),
-        ("Tavily Search", "TAVILY_API_KEY"),
         ("DeepSeek", "DEEPSEEK_API_KEY"),
+        ("Tavily Search", "TAVILY_API_KEY"),
     ]
 
     for label, env_var in tracked:

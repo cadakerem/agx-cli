@@ -25,6 +25,9 @@ KNOWN_KEYS = [
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "OPENROUTER_API_KEY",
+    "GITHUB_TOKEN",
+    "MISTRAL_API_KEY",
+    "OLLAMA_BASE_URL",
     "TAVILY_API_KEY",
     "DEEPSEEK_API_KEY",
 ]
@@ -52,6 +55,16 @@ ALIAS_MAP = {
     "tavily_api_key": "TAVILY_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "deepseek_api_key": "DEEPSEEK_API_KEY",
+    "github": "GITHUB_TOKEN",
+    "github_token": "GITHUB_TOKEN",
+    "github_models": "GITHUB_TOKEN",
+    "gh_token": "GITHUB_TOKEN",
+    "mistral": "MISTRAL_API_KEY",
+    "mistral_api_key": "MISTRAL_API_KEY",
+    "codestral": "MISTRAL_API_KEY",
+    "codestral_api_key": "MISTRAL_API_KEY",
+    "ollama": "OLLAMA_BASE_URL",
+    "ollama_url": "OLLAMA_BASE_URL",
 }
 
 def normalize_key_name(name: str) -> str:
@@ -223,6 +236,26 @@ PROVIDERS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "api_key": ""
+    },
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "api_key": ""
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": ""
+    },
+    "github": {
+        "base_url": "https://models.inference.ai.azure.com",
+        "api_key": ""
+    },
+    "mistral": {
+        "base_url": "https://codestral.mistral.ai/v1",
+        "api_key": ""
+    },
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "api_key": "ollama"
     }
 }
 
@@ -238,6 +271,17 @@ def reload_api_keys(workspace: Optional[str] = None) -> Dict[str, str]:
         PROVIDERS["nvidia"]["api_key"] = KEYS.get("NVIDIA_API_KEY", "")
     if "groq" in PROVIDERS:
         PROVIDERS["groq"]["api_key"] = KEYS.get("GROQ_API_KEY", "")
+    if "gemini" in PROVIDERS:
+        PROVIDERS["gemini"]["api_key"] = KEYS.get("GEMINI_API_KEY", "")
+    if "openrouter" in PROVIDERS:
+        PROVIDERS["openrouter"]["api_key"] = KEYS.get("OPENROUTER_API_KEY", "")
+    if "github" in PROVIDERS:
+        PROVIDERS["github"]["api_key"] = KEYS.get("GITHUB_TOKEN", "")
+    if "mistral" in PROVIDERS:
+        PROVIDERS["mistral"]["api_key"] = KEYS.get("MISTRAL_API_KEY", "")
+    if "ollama" in PROVIDERS:
+        PROVIDERS["ollama"]["base_url"] = KEYS.get("OLLAMA_BASE_URL") or "http://localhost:11434/v1"
+        PROVIDERS["ollama"]["api_key"] = "ollama"
     return KEYS
 
 def save_api_key(provider_or_key: str, value: str) -> Tuple[str, Path]:
@@ -301,6 +345,60 @@ VERIFIED_CODING_MODELS = [
         "params": "30B",
         "speed": "Very Fast",
         "features": ["Chain-of-Thought", "Lightweight Logic"]
+    },
+    {
+        "id": "gemini/gemini-2.5-flash",
+        "provider": "gemini",
+        "name": "Gemini 2.5 Flash",
+        "type": "1M Context & Fast Coding",
+        "params": "Flash",
+        "speed": "Ultra-Fast (Google Cloud)",
+        "features": ["1M Context", "1,500 RPD Free", "Multimodal"]
+    },
+    {
+        "id": "openrouter/deepseek/deepseek-r1:free",
+        "provider": "openrouter",
+        "name": "DeepSeek-R1 (OpenRouter Free)",
+        "type": "Deep Reasoning & Architecture",
+        "params": "671B MoE",
+        "speed": "Fast (Community LPU/Cloud)",
+        "features": ["Free Community Tier", "Chain-of-Thought", "Deep Logic"]
+    },
+    {
+        "id": "openrouter/qwen/qwen-2.5-coder-32b-instruct:free",
+        "provider": "openrouter",
+        "name": "Qwen 2.5 Coder 32B (OpenRouter Free)",
+        "type": "Specialized Coding & Synthesis",
+        "params": "32B",
+        "speed": "Fast (Community Cloud)",
+        "features": ["Free Tier", "Fill-in-the-Middle", "Repo Refactoring"]
+    },
+    {
+        "id": "github/gpt-4o",
+        "provider": "github",
+        "name": "GPT-4o (GitHub Models)",
+        "type": "Heavy Reasoning & Coding",
+        "params": "GPT-4o",
+        "speed": "Fast (Azure AI)",
+        "features": ["50 RPD Free (GitHub PAT)", "Function Calling", "Top Tier"]
+    },
+    {
+        "id": "mistral/codestral-latest",
+        "provider": "mistral",
+        "name": "Codestral (Mistral AI)",
+        "type": "Specialized Coding",
+        "params": "22B",
+        "speed": "Ultra-Fast",
+        "features": ["Specialized FIM", "Developer Free Tier", "32k Context"]
+    },
+    {
+        "id": "ollama/qwen2.5-coder:7b",
+        "provider": "ollama",
+        "name": "Qwen 2.5 Coder 7B (Ollama Local)",
+        "type": "Offline Local Model",
+        "params": "7B",
+        "speed": "Hardware Dependent",
+        "features": ["100% Offline", "Zero Quota Limits", "Private"]
     }
 ]
 

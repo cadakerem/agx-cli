@@ -156,8 +156,8 @@ AVAILABLE_MODELS = [
     },
     {
         "num": "6",
-        "id": "gemini/gemini-2.5-flash",
-        "name": "Google Gemini 2.5 Flash",
+        "id": "gemini/gemini-3.8-flash",
+        "name": "Google Gemini 3.8 Flash",
         "provider": "GEMINI",
         "params": "Flash",
         "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context Window"

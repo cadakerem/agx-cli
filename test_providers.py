@@ -23,7 +23,7 @@ class TestMultiProviderArchitecture(unittest.TestCase):
 
     def test_get_provider_for_model_resolution(self):
         """Test routing resolution for all 7 provider backends."""
-        self.assertEqual(self.router.get_provider_for_model("gemini/gemini-2.5-flash"), "gemini")
+        self.assertEqual(self.router.get_provider_for_model("gemini/gemini-3.8-flash"), "gemini")
         self.assertEqual(self.router.get_provider_for_model("openrouter/deepseek/deepseek-r1:free"), "openrouter")
         self.assertEqual(self.router.get_provider_for_model("github/gpt-4o"), "github")
         self.assertEqual(self.router.get_provider_for_model("mistral/codestral-latest"), "mistral")
@@ -51,7 +51,7 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         """Ensure all available models have valid numbers, providers, and descriptions."""
         self.assertGreaterEqual(len(AVAILABLE_MODELS), 11)
         model_ids = [m["id"] for m in AVAILABLE_MODELS]
-        self.assertIn("gemini/gemini-2.5-flash", model_ids)
+        self.assertIn("gemini/gemini-3.8-flash", model_ids)
         self.assertIn("openrouter/deepseek/deepseek-r1:free", model_ids)
         self.assertIn("github/gpt-4o", model_ids)
         self.assertIn("mistral/codestral-latest", model_ids)

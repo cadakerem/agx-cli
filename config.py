@@ -347,9 +347,9 @@ VERIFIED_CODING_MODELS = [
         "features": ["Chain-of-Thought", "Lightweight Logic"]
     },
     {
-        "id": "gemini/gemini-2.5-flash",
+        "id": "gemini/gemini-3.8-flash",
         "provider": "gemini",
-        "name": "Gemini 2.5 Flash",
+        "name": "Gemini 3.8 Flash",
         "type": "1M Context & Fast Coding",
         "params": "Flash",
         "speed": "Ultra-Fast (Google Cloud)",

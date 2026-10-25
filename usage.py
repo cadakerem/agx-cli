@@ -253,7 +253,7 @@ class UsageTracker:
         if keys.get("GEMINI_API_KEY"):
             if body:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
-            body.append("🔵 [bold blue]GOOGLE GEMINI CLOUD[/bold blue] [dim](gemini-2.5-flash, gemini-2.5-pro)[/dim]\n")
+            body.append("🔵 [bold blue]GOOGLE GEMINI CLOUD[/bold blue] [dim](gemini-3.8-flash, gemini-pro)[/dim]\n")
 
             gem_stats = self.data.get("providers", {}).get("gemini", {})
             gem_used = gem_stats.get("requests", 0)

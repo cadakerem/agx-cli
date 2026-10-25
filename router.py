@@ -13,30 +13,82 @@ file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
 file_handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s"))
 logger.addHandler(file_handler)
 
-# Precise heavy-coding patterns that genuinely warrant Nvidia 550B reasoning & credits.
-# Normal conversation, light questions, status checks, and prompts stay on Groq 120B (free, 250+ tok/s).
-HEAVY_CODING_PATTERNS = [
+# 1. Deep Reasoning & System Architecture Patterns
+DEEP_REASONING_PATTERNS = [
+    r'\b(derin mimari|sistem mimarisi|sistem tasarımı|architecture design)\b',
+    r'\b(algoritma tasarla|complex algorithm|karmaşık algoritma)\b',
+    r'\b(high effort|deep reasoning|chain-of-thought|deep logic)\b',
+    r'\b(deadlock|race condition|concurrency bug|bellek sızıntısı|memory leak)\b',
+    r'\b(kapsamlı plan|master plan|detaylı yol haritası)\b',
+]
+
+# 2. Large Context & Codebase Exploration Patterns (Gemini 1M Context)
+LARGE_CONTEXT_PATTERNS = [
+    r'@[\w\-_./\\]+',  # file context mentions (@file.py)
+    r'\b(tüm dosyaları|tüm projeyi|bütün codebase|tüm kod tabanı)\b',
+    r'\b(dosyaları oku|read_file|search_files|dosya içeriği|dosyaları incele)\b',
+    r'\b(dokümantasyon hazırla|full documentation|kod tabanı analizi)\b',
+    r'\b(diff incele|büyük değişiklik|çoklu dosya|multi-file)\b',
+]
+
+# 3. Direct Code Synthesis & Refactoring Patterns (Groq 120B LPU)
+CODE_SYNTHESIS_PATTERNS = [
     r'```',
     r'\b(def\s+\w+\(|class\s+\w+[\(:]|from\s+\w+\s+import|import\s+\w+)',
-    r'\b(kod yaz|kodunu yaz|kodla|script yaz|scripti yaz|fonksiyon yaz|class yaz)\b',
-    r'\b(refactor|refactoring|optimize et|optimizasyon yap)\b',
-    r'\b(stacktrace|traceback|segmentation fault|core dump)\b',
+    r'\b(kod yaz|kodunu yaz|kodla|script yaz|fonksiyon yaz|class yaz)\b',
+    r'\b(refactor|refactoring|optimize et|düzelt|hata gider|bug fix)\b',
+    r'\b(stacktrace|traceback|syntaxerror|typeerror|attributeerror)\b',
     r'\b(dosyayı düzenle|dosyaya yaz|dosyayı değiştir|dosya oluştur)\b',
-    r'\b(derin mimari|sistem mimarisi planla|algoritma tasarla)\b',
     r'\b(write_file|edit_file)\b',
     r'\b[\w\-_]+\.(py|js|ts|tsx|jsx|rs|go|cs|cpp|c|html|css|json)\b.*?\b(yaz|oluştur|ekle|düzenle|refactor|düzelt)\b'
 ]
 
 def classify_intent(prompt: str) -> Tuple[str, str]:
+    """
+    Ultra-Optimized Intent Router:
+    1. Large Context / Multi-File -> Google Gemini 3.8 Flash (1M Context, 1,500 RPD)
+    2. Deep Architecture / Logic -> Gemini 3.8 Flash (High CoT) or OpenRouter Nemotron 550B Free
+    3. Code Synthesis / Refactor -> Groq 120B LPU (300+ tok/s, 1,000 RPD)
+    4. Fast Chat & Commands      -> Groq 120B LPU (0.1s latency, 0 credits)
+    """
+    from config import load_api_keys
+    keys = load_api_keys()
+    has_gemini = bool(keys.get("GEMINI_API_KEY"))
+    has_groq = bool(keys.get("GROQ_API_KEY"))
+    has_openrouter = bool(keys.get("OPENROUTER_API_KEY"))
+    has_nvidia = bool(keys.get("NVIDIA_API_KEY"))
+
     prompt_lower = prompt.lower().strip()
 
-    # Check heavy coding patterns
-    for pat in HEAVY_CODING_PATTERNS:
-        if re.search(pat, prompt_lower):
-            return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Coding & Architecture (Nvidia 550B)"
+    # 1. Large Context (>1500 chars or file exploration triggers)
+    if len(prompt) > 1500 or any(re.search(pat, prompt_lower) for pat in LARGE_CONTEXT_PATTERNS):
+        if has_gemini:
+            return "gemini/gemini-3.8-flash", "Large Context & Code Exploration (Gemini 1M Context)"
 
-    # Default to Groq 120B LPU: ultra-fast (250+ tok/s), free, high-IQ reasoning, zero Nvidia credits
-    return "openai/gpt-oss-120b", "Fast Chat & Reasoning (Groq 120B LPU)"
+    # 2. Deep Reasoning & Architecture
+    for pat in DEEP_REASONING_PATTERNS:
+        if re.search(pat, prompt_lower):
+            if has_gemini:
+                return "gemini/gemini-3.8-flash", "Deep Reasoning & System Architecture (Gemini Flash High CoT)"
+            elif has_openrouter:
+                return "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "Deep Architecture & MoE Reasoning (Nemotron 550B Free)"
+            elif has_nvidia:
+                return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Reasoning & Architecture (Nvidia 550B NIM)"
+
+    # 3. Code Synthesis & Refactoring
+    for pat in CODE_SYNTHESIS_PATTERNS:
+        if re.search(pat, prompt_lower):
+            if has_groq:
+                return "openai/gpt-oss-120b", "Instant Code Synthesis & Refactor (Groq 120B LPU)"
+            elif has_gemini:
+                return "gemini/gemini-3.8-flash", "Code Synthesis & Direct Editing (Gemini Flash)"
+
+    # 4. Default: Fast Chat & Reasoning
+    if has_groq:
+        return "openai/gpt-oss-120b", "Fast Chat & Reasoning (Groq 120B LPU)"
+    elif has_gemini:
+        return "gemini/gemini-3.8-flash", "Fast Chat & Exploration (Gemini Flash)"
+    return "openai/gpt-oss-120b", "Default Fallback (Groq 120B)"
 
 class RouterError(Exception):
     pass
@@ -136,9 +188,23 @@ class LLMRouter:
                 candidate_models.append("openai/gpt-oss-120b")
         elif self.current_model == "auto":
             primary_model, route_reason = classify_intent(last_user_prompt)
+            if "deep reasoning" in route_reason.lower() or "high cot" in route_reason.lower():
+                self.current_effort = "high"
+            elif primary_model == "gemini/gemini-3.8-flash":
+                self.current_effort = "low"
             if on_route_selected:
                 on_route_selected(primary_model, route_reason)
             candidate_models = [primary_model]
+            priority_fallbacks = [
+                "gemini/gemini-3.8-flash",
+                "openai/gpt-oss-120b",
+                "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+                "qwen/qwen3.8-27b",
+                "nvidia/nemotron-3-ultra-550b-a55b"
+            ]
+            for m_id in priority_fallbacks:
+                if m_id not in candidate_models:
+                    candidate_models.append(m_id)
             for m in VERIFIED_CODING_MODELS:
                 if m["id"] not in candidate_models:
                     candidate_models.append(m["id"])

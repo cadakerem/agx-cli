@@ -66,14 +66,14 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         self.assertIn("auto", active_ids)
         self.assertIn("gemini/gemini-3.8-flash", active_ids)
         self.assertIn("openai/gpt-oss-120b", active_ids)
-        # OpenRouter is now configured with active key
+        # OpenRouter and GitHub are now configured with active keys
         self.assertIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", active_ids)
+        self.assertIn("github/gpt-4o", active_ids)
         # Gemini model supports interactive effort toggle
         gemini_model = next(m for m in active if m["id"] == "gemini/gemini-3.8-flash")
         self.assertTrue(gemini_model.get("supports_effort"))
         self.assertEqual(gemini_model.get("efforts"), ["low", "medium", "high"])
         # Providers without active keys should be filtered out
-        self.assertNotIn("github/gpt-4o", active_ids)
         self.assertNotIn("mistral/codestral-latest", active_ids)
         self.assertNotIn("ollama/qwen2.5-coder:7b", active_ids)
         # Sequential numbering check

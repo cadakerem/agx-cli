@@ -52,11 +52,25 @@ def run_subagent(
         if on_progress:
             on_progress(f"Sub-Agent [{role}] thinking (Step {iteration}/{max_iterations})...")
 
+        # Optimal subagent model selection:
+        # Long context / file inspection -> Gemini Flash (1M Context)
+        # Fast web search / regex -> Qwen 27B / Groq 120B (300+ tok/s)
+        from config import load_api_keys
+        keys = load_api_keys()
+        subagent_model = "qwen/qwen3.8-27b"
+        task_lower = task.lower()
+        if (len(task) > 1000 or any(k in task_lower for k in ["read", "audit", "search_files", "large", "dosya", "codebase", "doc", "tüm"])) and keys.get("GEMINI_API_KEY"):
+            subagent_model = "gemini/gemini-3.8-flash"
+        elif keys.get("GROQ_API_KEY"):
+            subagent_model = "qwen/qwen3.8-27b"
+        elif keys.get("OPENROUTER_API_KEY"):
+            subagent_model = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+
         try:
             content, reasoning, tool_calls, used_model = router.stream_completion(
                 messages=messages,
                 tools=SUBAGENT_SCHEMAS,
-                model_override="qwen/qwen3.8-27b"
+                model_override=subagent_model
             )
         except Exception as e:
             logger.error(f"Sub-agent inference error on {role}: {e}")

@@ -383,15 +383,6 @@ VERIFIED_CODING_MODELS = [
         "features": ["Free Tier", "Fill-in-the-Middle", "Repo Refactoring"]
     },
     {
-        "id": "github/gpt-4o",
-        "provider": "github",
-        "name": "GPT-4o (GitHub Models)",
-        "type": "Heavy Reasoning & Coding",
-        "params": "GPT-4o",
-        "speed": "Fast (Azure AI)",
-        "features": ["50 RPD Free (GitHub PAT)", "Function Calling", "Top Tier"]
-    },
-    {
         "id": "mistral/codestral-latest",
         "provider": "mistral",
         "name": "Codestral (Mistral AI)",

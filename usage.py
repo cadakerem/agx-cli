@@ -295,20 +295,7 @@ class UsageTracker:
                 bar_len
             ))
 
-        # 5. GITHUB MODELS (Azure AI Free Tier)
-        if keys.get("GITHUB_TOKEN"):
-            if body:
-                body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
-            body.append("🐙 [bold white]GITHUB MODELS (AZURE AI)[/bold white] [dim](gpt-4o, o3-mini, phi-4)[/dim]\n")
-
-            body.extend(self._format_quota_block(
-                "Daily Free Tier Quota Remaining",
-                100.0,
-                "Refreshes in 24h • 50 RPD Free with GitHub PAT",
-                bar_len
-            ))
-
-        # 6. MISTRAL CODESTRAL
+        # 5. MISTRAL CODESTRAL
         if keys.get("MISTRAL_API_KEY"):
             if body:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")

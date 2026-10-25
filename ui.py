@@ -183,14 +183,6 @@ AVAILABLE_MODELS = [
     },
     {
         "num": "9",
-        "id": "github/gpt-4o",
-        "name": "GitHub Models GPT-4o",
-        "provider": "GITHUB",
-        "params": "GPT-4o",
-        "desc": "Azure AI Free Developer Tier (50 RPD) with GitHub PAT"
-    },
-    {
-        "num": "10",
         "id": "mistral/codestral-latest",
         "name": "Mistral Codestral",
         "provider": "MISTRAL",
@@ -226,8 +218,6 @@ def get_active_available_models() -> List[Dict[str, Any]]:
         elif p == "GEMINI" and keys.get("GEMINI_API_KEY"):
             is_active = True
         elif p == "OPENROUTER" and keys.get("OPENROUTER_API_KEY"):
-            is_active = True
-        elif p == "GITHUB" and keys.get("GITHUB_TOKEN"):
             is_active = True
         elif p == "MISTRAL" and keys.get("MISTRAL_API_KEY"):
             is_active = True
@@ -614,7 +604,7 @@ def print_keys_status(workspace: Optional[str] = None):
         ("Nvidia NIM", "NVIDIA_API_KEY"),
         ("Google Gemini", "GEMINI_API_KEY"),
         ("OpenRouter", "OPENROUTER_API_KEY"),
-        ("GitHub Models", "GITHUB_TOKEN"),
+        ("GitHub Token (PAT)", "GITHUB_TOKEN"),
         ("Mistral / Codestral", "MISTRAL_API_KEY"),
         ("Ollama (Local URL)", "OLLAMA_BASE_URL"),
         ("Telegram Bot", "TELEGRAM_BOT_TOKEN"),
@@ -701,8 +691,6 @@ def print_models(current_model: str):
         if p == "gemini" and not keys.get("GEMINI_API_KEY"):
             continue
         if p == "openrouter" and not keys.get("OPENROUTER_API_KEY"):
-            continue
-        if p == "github" and not keys.get("GITHUB_TOKEN"):
             continue
         if p == "mistral" and not keys.get("MISTRAL_API_KEY"):
             continue

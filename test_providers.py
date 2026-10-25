@@ -54,7 +54,7 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         model_ids = [m["id"] for m in AVAILABLE_MODELS]
         self.assertIn("gemini/gemini-3.8-flash", model_ids)
         self.assertIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", model_ids)
-        self.assertIn("github/gpt-4o", model_ids)
+        self.assertNotIn("github/gpt-4o", model_ids)
         self.assertIn("mistral/codestral-latest", model_ids)
         self.assertIn("ollama/qwen2.5-coder:7b", model_ids)
 
@@ -66,9 +66,9 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         self.assertIn("auto", active_ids)
         self.assertIn("gemini/gemini-3.8-flash", active_ids)
         self.assertIn("openai/gpt-oss-120b", active_ids)
-        # OpenRouter and GitHub are now configured with active keys
+        # OpenRouter is configured with active key, retired GitHub models should not appear
         self.assertIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", active_ids)
-        self.assertIn("github/gpt-4o", active_ids)
+        self.assertNotIn("github/gpt-4o", active_ids)
         # Gemini model supports interactive effort toggle
         gemini_model = next(m for m in active if m["id"] == "gemini/gemini-3.8-flash")
         self.assertTrue(gemini_model.get("supports_effort"))

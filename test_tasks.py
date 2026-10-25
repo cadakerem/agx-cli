@@ -27,7 +27,7 @@ class TestTasksAndGitDiff(unittest.TestCase):
             pass
 
     def test_start_task_and_complete(self):
-        task = self.manager.start_task("python -c \"print('hello from background')\"")
+        task = self.manager.start_task(f'"{sys.executable}" -c "print(\'hello from background\')"')
         self.assertEqual(task.task_id, "task_001")
         self.assertTrue(task.log_file.exists())
 
@@ -41,8 +41,8 @@ class TestTasksAndGitDiff(unittest.TestCase):
         self.assertIn("hello from background", logs)
 
     def test_list_tasks(self):
-        self.manager.start_task("python -c \"print('task 1')\"")
-        self.manager.start_task("python -c \"print('task 2')\"")
+        self.manager.start_task(f'"{sys.executable}" -c "print(\'task 1\')"')
+        self.manager.start_task(f'"{sys.executable}" -c "print(\'task 2\')"')
         time.sleep(0.6)
 
         task_list = self.manager.list_tasks()
@@ -51,7 +51,7 @@ class TestTasksAndGitDiff(unittest.TestCase):
         self.assertEqual(task_list[1].task_id, "task_002")
 
     def test_kill_task(self):
-        task = self.manager.start_task("python -c \"import time; time.sleep(15)\"")
+        task = self.manager.start_task(f'"{sys.executable}" -c "import time; time.sleep(15)"')
         self.assertEqual(task.poll_status(), "RUNNING")
 
         ok, msg = self.manager.kill_task(task.task_id)
@@ -61,7 +61,7 @@ class TestTasksAndGitDiff(unittest.TestCase):
 
     def test_tool_run_command_background(self):
         with patch.object(tasks, "TASK_MANAGER", self.manager):
-            out = tool_run_command("python -c \"print('bg_tool_test')\"", background=True)
+            out = tool_run_command(f'"{sys.executable}" -c "print(\'bg_tool_test\')"', background=True)
             self.assertIn("[BACKGROUND TASK STARTED]", out)
             self.assertIn("Task ID: task_001", out)
             self.assertIn("Log File:", out)
@@ -71,7 +71,7 @@ class TestTasksAndGitDiff(unittest.TestCase):
         with patch.object(tasks, "TASK_MANAGER", self.manager):
             self.assertIn("No background tasks have been spawned", tool_manage_task(action="list"))
 
-            task = self.manager.start_task("python -c \"print('manage_output_line')\"")
+            task = self.manager.start_task(f'"{sys.executable}" -c "print(\'manage_output_line\')"')
             time.sleep(0.6)
 
             list_out = tool_manage_task(action="list")
@@ -90,7 +90,7 @@ class TestTasksAndGitDiff(unittest.TestCase):
 
     def test_execute_tool_dispatch(self):
         with patch.object(tasks, "TASK_MANAGER", self.manager):
-            res = execute_tool("run_command", {"command": "python -c \"print('exec_test')\"", "background": True})
+            res = execute_tool("run_command", {"command": f'"{sys.executable}" -c "print(\'exec_test\')"', "background": True})
             self.assertIn("[BACKGROUND TASK STARTED]", res)
             time.sleep(0.5)
 

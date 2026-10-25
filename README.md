@@ -129,14 +129,27 @@
 
 ### 1. Installation
 
-AGX is engineered with zero bloat and only **3 lightweight pure-Python dependencies**:
+AGX is engineered with zero bloat and only **3 lightweight pure-Python dependencies** (`openai`, `prompt_toolkit`, `rich`). You can install it on any platform in one command:
 
+#### Linux & macOS (Bash)
 ```bash
 git clone https://github.com/cadakerem/Sandbox.git
 cd Sandbox/agx
-pip install -r requirements.txt
+./install.sh
 ```
-*(Dependencies: `openai>=1.0.0`, `prompt_toolkit>=3.0.0`, `rich>=13.0.0`)*
+
+#### Windows (PowerShell)
+```powershell
+git clone https://github.com/cadakerem/Sandbox.git
+cd Sandbox/agx
+.\install.ps1
+```
+
+#### Universal Pip Setup
+```bash
+pip install -e .
+```
+*(Automatically creates `agx` and `agy-free` executable commands in your PATH)*
 
 ### 2. Configure Credentials
 

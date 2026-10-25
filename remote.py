@@ -649,7 +649,7 @@ class TelegramRemoteBridge:
                 elif (ws / "package.json").exists():
                     clean_cmd = "npm test"
                 else:
-                    clean_cmd = "python -m unittest"
+                    clean_cmd = f"{sys.executable} -m unittest"
             loop_prompt = f"Execute test command `{clean_cmd}` using run_command. If it fails, analyze the error trace, inspect and fix the code using your tools, and re-run tests until green."
             self._handle_prompt(chat_id, loop_prompt)
 

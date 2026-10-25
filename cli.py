@@ -3,6 +3,12 @@ import os
 import time
 import shutil
 import argparse
+
+# Ensure AGX base directory is always on python sys.path
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
 from prompt_toolkit.formatted_text import HTML
 from rich.console import Console
 from rich.panel import Panel
@@ -196,7 +202,7 @@ def run_test_loop(agent: Agent, test_cmd: str = "", max_iterations: int = 3) -> 
         elif (ws / "package.json").exists():
             clean_cmd = "npm test"
         else:
-            clean_cmd = "python -m unittest"
+            clean_cmd = f"{sys.executable} -m unittest"
 
     console.print(Panel(
         f"[bold cyan]🔄 Autonomous Test & Repair Loop Active[/bold cyan]\n"

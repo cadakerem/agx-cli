@@ -32,6 +32,7 @@ from ui import (
     SLASH_COMMANDS,
     SLASH_ALIASES,
     AVAILABLE_MODELS,
+    get_active_available_models,
     interactive_select,
     console
 )
@@ -86,8 +87,9 @@ def resolve_model_argument(arg: str) -> str:
     if not arg_clean:
         return "auto"
 
-    # Match by number [1-5]
-    for m in AVAILABLE_MODELS:
+    active_models = get_active_available_models()
+    # Match by number [1-N] among active models first
+    for m in active_models:
         if m["num"] == arg_clean:
             return m["id"]
 
@@ -101,8 +103,18 @@ def resolve_model_argument(arg: str) -> str:
         return "qwen/qwen3.8-27b"
     if any(k in arg_clean for k in ["30b", "nano", "nano-omni", "nemotron-3-nano"]):
         return "nvidia/nemotron-3-nano-omni-30b-a30b"
+    if any(k in arg_clean for k in ["flash-high", "gemini-high", "high"]):
+        return "gemini/gemini-3.8-flash-high"
+    if any(k in arg_clean for k in ["gemini", "flash"]):
+        return "gemini/gemini-3.8-flash"
 
-    # Match by prefix in IDs or names
+    # Match by prefix in active models first, then all available
+    for m in active_models:
+        if m["id"].lower().startswith(arg_clean):
+            return m["id"]
+        if arg_clean in m["name"].lower():
+            return m["id"]
+
     for m in AVAILABLE_MODELS:
         if m["id"].lower().startswith(arg_clean):
             return m["id"]
@@ -360,7 +372,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         if not arg:
             chosen = interactive_select(
                 title="Select Active AI Model",
-                options=AVAILABLE_MODELS,
+                options=get_active_available_models(),
                 current_id=agent.router.current_model
             )
             if not chosen:

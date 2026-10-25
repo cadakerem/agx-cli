@@ -66,10 +66,11 @@ class LLMRouter:
 
             if api_key and not api_key.startswith("buraya_"):
                 try:
+                    timeout = 65.0 if provider_name == "gemini" else 40.0
                     self.clients[provider_name] = OpenAI(
                         base_url=base_url,
                         api_key=api_key,
-                        timeout=40.0,
+                        timeout=timeout,
                         max_retries=1
                     )
                     logger.info(f"Initialized client for provider: {provider_name}")
@@ -162,6 +163,8 @@ class LLMRouter:
                 api_model = model_id
                 if provider == "gemini" and model_id.startswith("gemini/"):
                     api_model = model_id[7:]
+                    if api_model.endswith("-high"):
+                        api_model = api_model[:-5]
                 elif provider == "openrouter" and model_id.startswith("openrouter/"):
                     api_model = model_id[11:]
                 elif provider == "github" and model_id.startswith("github/"):
@@ -178,6 +181,8 @@ class LLMRouter:
                     "max_tokens": 4096,
                     "stream": True
                 }
+                if provider == "gemini" and "high" in model_id.lower():
+                    kwargs["reasoning_effort"] = "high"
                 if tools:
                     kwargs["tools"] = tools
                     kwargs["tool_choice"] = "auto"

@@ -24,6 +24,7 @@ class TestMultiProviderArchitecture(unittest.TestCase):
     def test_get_provider_for_model_resolution(self):
         """Test routing resolution for all 7 provider backends."""
         self.assertEqual(self.router.get_provider_for_model("gemini/gemini-3.8-flash"), "gemini")
+        self.assertEqual(self.router.get_provider_for_model("gemini/gemini-3.8-flash-high"), "gemini")
         self.assertEqual(self.router.get_provider_for_model("openrouter/deepseek/deepseek-r1:free"), "openrouter")
         self.assertEqual(self.router.get_provider_for_model("github/gpt-4o"), "github")
         self.assertEqual(self.router.get_provider_for_model("mistral/codestral-latest"), "mistral")
@@ -52,10 +53,28 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         self.assertGreaterEqual(len(AVAILABLE_MODELS), 11)
         model_ids = [m["id"] for m in AVAILABLE_MODELS]
         self.assertIn("gemini/gemini-3.8-flash", model_ids)
+        self.assertIn("gemini/gemini-3.8-flash-high", model_ids)
         self.assertIn("openrouter/deepseek/deepseek-r1:free", model_ids)
         self.assertIn("github/gpt-4o", model_ids)
         self.assertIn("mistral/codestral-latest", model_ids)
         self.assertIn("ollama/qwen2.5-coder:7b", model_ids)
+
+    def test_get_active_available_models_filtering(self):
+        """Verify dynamic filtering: only models with configured keys are active."""
+        from ui import get_active_available_models
+        active = get_active_available_models()
+        active_ids = [m["id"] for m in active]
+        self.assertIn("auto", active_ids)
+        self.assertIn("gemini/gemini-3.8-flash", active_ids)
+        self.assertIn("gemini/gemini-3.8-flash-high", active_ids)
+        self.assertIn("openai/gpt-oss-120b", active_ids)
+        # Providers without active keys should be filtered out
+        self.assertNotIn("github/gpt-4o", active_ids)
+        self.assertNotIn("mistral/codestral-latest", active_ids)
+        self.assertNotIn("ollama/qwen2.5-coder:7b", active_ids)
+        # Sequential numbering check
+        self.assertEqual(active[0]["num"], "1")
+        self.assertEqual(active[1]["num"], "2")
 
 if __name__ == "__main__":
     unittest.main()

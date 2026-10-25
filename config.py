@@ -349,11 +349,20 @@ VERIFIED_CODING_MODELS = [
     {
         "id": "gemini/gemini-3.8-flash",
         "provider": "gemini",
-        "name": "Gemini 3.8 Flash",
+        "name": "Gemini 3.8 Flash (Fast)",
         "type": "1M Context & Fast Coding",
         "params": "Flash",
         "speed": "Ultra-Fast (Google Cloud)",
-        "features": ["1M Context", "1,500 RPD Free", "Multimodal"]
+        "features": ["1M Context", "1,500 RPD Free", "Direct Speed"]
+    },
+    {
+        "id": "gemini/gemini-3.8-flash-high",
+        "provider": "gemini",
+        "name": "Gemini 3.8 Flash (High Reasoning)",
+        "type": "1M Context & Deep Thinking",
+        "params": "Flash High",
+        "speed": "Deep Reasoning (Google Cloud)",
+        "features": ["1M Context", "1,500 RPD Free", "Deep Chain-of-Thought"]
     },
     {
         "id": "openrouter/deepseek/deepseek-r1:free",

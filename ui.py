@@ -157,10 +157,18 @@ AVAILABLE_MODELS = [
     {
         "num": "6",
         "id": "gemini/gemini-3.8-flash",
-        "name": "Google Gemini 3.8 Flash",
+        "name": "Google Gemini 3.8 Flash (Fast)",
         "provider": "GEMINI",
         "params": "Flash",
-        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context Window"
+        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context • Ultra-Fast"
+    },
+    {
+        "num": "7",
+        "id": "gemini/gemini-3.8-flash-high",
+        "name": "Google Gemini 3.8 Flash (High Reasoning)",
+        "provider": "GEMINI",
+        "params": "Flash High",
+        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context • Deep Thinking / CoT"
     },
     {
         "num": "7",
@@ -195,7 +203,7 @@ AVAILABLE_MODELS = [
         "desc": "Fill-In-The-Middle & Specialized Code Architecture"
     },
     {
-        "num": "11",
+        "num": "12",
         "id": "ollama/qwen2.5-coder:7b",
         "name": "Ollama Local (qwen2.5-coder:7b)",
         "provider": "OLLAMA",
@@ -203,6 +211,41 @@ AVAILABLE_MODELS = [
         "desc": "100% Offline Local Inference (Requires Ollama on localhost:11434)"
     }
 ]
+
+def get_active_available_models() -> List[Dict[str, Any]]:
+    """Returns only models whose providers have an active, configured API key."""
+    from config import load_api_keys
+    keys = load_api_keys()
+
+    active_models = []
+    idx = 1
+    for m in AVAILABLE_MODELS:
+        p = m.get("provider", "").upper()
+        is_active = False
+        if p == "HYBRID":
+            is_active = True
+        elif p == "GROQ" and keys.get("GROQ_API_KEY"):
+            is_active = True
+        elif p == "NVIDIA" and keys.get("NVIDIA_API_KEY"):
+            is_active = True
+        elif p == "GEMINI" and keys.get("GEMINI_API_KEY"):
+            is_active = True
+        elif p == "OPENROUTER" and keys.get("OPENROUTER_API_KEY"):
+            is_active = True
+        elif p == "GITHUB" and keys.get("GITHUB_TOKEN"):
+            is_active = True
+        elif p == "MISTRAL" and keys.get("MISTRAL_API_KEY"):
+            is_active = True
+        elif p == "OLLAMA" and keys.get("OLLAMA_BASE_URL"):
+            is_active = True
+
+        if is_active:
+            m_copy = dict(m)
+            m_copy["num"] = str(idx)
+            active_models.append(m_copy)
+            idx += 1
+
+    return active_models
 
 class AGXCompleter(Completer):
     """
@@ -283,7 +326,7 @@ class AGXCompleter(Completer):
             if text.lower().startswith("/model ") or text.lower().startswith("/mo "):
                 parts = text.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
-                for m in AVAILABLE_MODELS:
+                for m in get_active_available_models():
                     if m["id"].lower().startswith(arg.lower()) or m["num"] == arg or arg.lower() in m["name"].lower():
                         yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
                 return
@@ -643,7 +686,10 @@ def print_tasks_status():
     console.print("[dim]Tip: Use '/kill <task_id>' to terminate a task, or manage_task in agent turns.[/dim]\n")
 
 def print_models(current_model: str):
-    table = Table(title="[bold green]Verified Elite Models (Strictly High-Performance Only)[/bold green]", box=ROUNDED, border_style="green")
+    from config import load_api_keys
+    keys = load_api_keys()
+
+    table = Table(title="[bold green]Verified & Active AI Model Catalog[/bold green]", box=ROUNDED, border_style="green")
     table.add_column("Status", width=8, justify="center")
     table.add_column("Model ID", style="bold cyan")
     table.add_column("Provider", style="magenta")
@@ -652,6 +698,22 @@ def print_models(current_model: str):
     table.add_column("Speed & Features", style="dim")
 
     for m in VERIFIED_CODING_MODELS:
+        p = m["provider"].lower()
+        if p == "groq" and not keys.get("GROQ_API_KEY"):
+            continue
+        if p == "nvidia" and not keys.get("NVIDIA_API_KEY"):
+            continue
+        if p == "gemini" and not keys.get("GEMINI_API_KEY"):
+            continue
+        if p == "openrouter" and not keys.get("OPENROUTER_API_KEY"):
+            continue
+        if p == "github" and not keys.get("GITHUB_TOKEN"):
+            continue
+        if p == "mistral" and not keys.get("MISTRAL_API_KEY"):
+            continue
+        if p == "ollama" and not keys.get("OLLAMA_BASE_URL"):
+            continue
+
         is_active = (current_model == "auto") or (m["id"] == current_model)
         status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
         table.add_row(
@@ -674,7 +736,7 @@ def print_model_picker(current_model: str):
     table.add_column("Params", style="yellow")
     table.add_column("Description", style="white")
 
-    for m in AVAILABLE_MODELS:
+    for m in get_active_available_models():
         is_active = (current_model == m["id"])
         status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
         table.add_row(

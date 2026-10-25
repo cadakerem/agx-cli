@@ -731,7 +731,11 @@ Active Workspace: {self.workspace}
         # Automatic context compaction when threshold is reached
         if self.auto_compact and self.should_auto_compact(token_threshold=self.compact_threshold):
             old_tok, new_tok, pct = self.compact()
-            console.print(f"[dim]● Auto-compacted conversation context: {old_tok:,} → {new_tok:,} tokens ({pct:.0f}% reduction)[/dim]")
+            try:
+                from ui import print_conversation_compacted
+                print_conversation_compacted(old_tok, new_tok, pct)
+            except Exception:
+                console.print(f"[dim]● Auto-compacted conversation context: {old_tok:,} → {new_tok:,} tokens ({pct:.0f}% reduction)[/dim]")
             if getattr(self, "remote_bridge", None) and self.remote_bridge.is_active():
                 self.remote_bridge.notify_auto_compact(old_tok, new_tok, pct)
 

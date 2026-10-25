@@ -25,6 +25,7 @@ from ui import (
     print_history,
     print_thought,
     print_export,
+    print_conversation_compacted,
     print_keys_status,
     print_tasks_status,
     run_git_command,
@@ -327,7 +328,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         else:
             console.print("[dim]● Compacting conversation context with Groq...[/dim]")
             old_tok, new_tok, pct = agent.compact()
-            console.print(f"[bold green]✔ Context successfully compacted:[/bold green] [bold cyan]{old_tok:,}[/bold cyan] → [bold green]{new_tok:,}[/bold green] tokens [dim]({pct:.0f}% reduction)[/dim]\n")
+            print_conversation_compacted(old_tok, new_tok, pct)
     elif cmd in ["/keys", "/key"]:
         if cmd == "/keys" or not arg:
             print_keys_status(agent.workspace)

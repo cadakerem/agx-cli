@@ -370,6 +370,27 @@ def print_banner(active_model: str, workspace: str):
     skills = load_skills()
     console.print(f"[bold cyan]▲ Antigravity-X[/bold cyan] [dim](agy-free) • {len(skills)} skills • AI-Brain active • Type /help[/dim]\n")
 
+def print_conversation_compacted(old_tokens: int = 0, new_tokens: int = 0, pct: float = 0.0):
+    """
+    Renders an Antigravity-style centered full-width divider:
+    ────────────────────────────────────── Conversation compacted ───────────────────────────────────────
+    """
+    cols = shutil.get_terminal_size().columns
+    safe_cols = max(20, cols - 3)
+    title = " Conversation compacted "
+    total_dashes = max(4, safe_cols - len(title))
+    left_dashes = total_dashes // 2
+    right_dashes = total_dashes - left_dashes
+
+    left_line = "─" * left_dashes
+    right_line = "─" * right_dashes
+
+    console.print()
+    console.print(f"[dim]{left_line}[/dim][dim white]{title}[/dim white][dim]{right_line}[/dim]")
+    if old_tokens and new_tokens and pct > 0:
+        console.print(f"[dim]● Context compacted: {old_tokens:,} → {new_tokens:,} tokens ({pct:.0f}% reduction)[/dim]")
+    console.print()
+
 def print_help():
     table = Table(title="[bold cyan]Antigravity-X Slash Commands[/bold cyan]", box=ROUNDED, border_style="cyan")
     table.add_column("Command", style="bold yellow", width=22)

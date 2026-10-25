@@ -6,7 +6,7 @@
 [![Nvidia NIM](https://img.shields.io/badge/Nvidia%20Cloud-Nemotron%20550B-76B900?logo=nvidia&logoColor=white)](https://build.nvidia.com/)
 [![OpenRouter](https://img.shields.io/badge/OpenRouter-Free%20Community%20Tier-6366F1?logo=openrouter&logoColor=white)](https://openrouter.ai/)
 [![Telegram](https://img.shields.io/badge/Telegram%20Remote-Dual--Screen-26A5E4?logo=telegram&logoColor=white)](https://telegram.org/)
-[![Tests](https://img.shields.io/badge/Tests-90%2F90%20Passing-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
+[![Tests](https://img.shields.io/badge/Tests-91%2F91%20Passing-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **AGX** is an elite, high-throughput autonomous CLI pair-programming agent replicating and expanding upon the **Google Antigravity (`agy`)** terminal experience with zero API cost. Engineered with a multi-cloud smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), Antigravity-style arrow key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input.
@@ -292,7 +292,7 @@ You can control AGX directly from Telegram chat:
 
 ## 🧪 Test Coverage & Verification
 
-AGX enforces strict Test-Driven Development with **90 comprehensive unit tests**:
+AGX enforces strict Test-Driven Development with **91 comprehensive unit tests**:
 
 ```bash
 python -m unittest discover -s . -p "test_*.py"
@@ -301,7 +301,7 @@ python -m unittest discover -s . -p "test_*.py"
 | Test Suite | Tests | Verification Scope |
 |---|---|---|
 | `test_approval_modes.py` | 9 | Safe, YOLO/Auto, and Strict security modes & confirmation policies |
-| `test_compact.py` | 7 | Manual & autonomous context compression without prompt corruption |
+| `test_compact.py` | 8 | Manual & autonomous context compression without prompt corruption |
 | `test_config_keys.py` | 9 | 7-tier hierarchical credential resolution & key persistence |
 | `test_providers.py` | 7 | Multi-cloud endpoints, effort toggling, key normalization & dynamic filtering |
 | `test_remote.py` | 13 | Telegram dual-screen bridge, Groq Whisper STT & Edge Neural Voice TTS |

@@ -131,5 +131,17 @@ class TestContextCompaction(unittest.TestCase):
         self.assertIn("Auto-Compacted Context", msg_text)
         self.assertIn("85%", msg_text)
 
+    def test_print_conversation_compacted(self):
+        """Verify Antigravity-style centered divider renders for compaction."""
+        from ui import print_conversation_compacted
+        with patch("ui.console.print") as mock_print:
+            print_conversation_compacted(10000, 2000, 80.0)
+            self.assertTrue(mock_print.called)
+            # Find the line with Conversation compacted
+            calls_str = " ".join(str(c) for c in mock_print.call_args_list)
+            self.assertIn("Conversation compacted", calls_str)
+            self.assertIn("─", calls_str)
+            self.assertIn("80%", calls_str)
+
 if __name__ == "__main__":
     unittest.main()

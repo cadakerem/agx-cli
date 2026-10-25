@@ -195,5 +195,11 @@ class TestRemoteBridge(unittest.TestCase):
         bridge.notify_terminal_finish("cevap metni", "Groq LPU", 1.5, 80)
         self.assertTrue(any("Terminal Response" in c[0][1] for c in bridge.client.send_message.call_args_list))
 
+    def test_cli_remote_interruption_has_time_module(self):
+        """Ensure cli.py imports time module so __REMOTE_ACTIVE__ interruptions never crash with NameError."""
+        import cli
+        self.assertTrue(hasattr(cli, "time"), "cli module must have 'time' imported at module level")
+        self.assertTrue(callable(getattr(cli.time, "sleep", None)), "cli.time.sleep must be callable")
+
 if __name__ == "__main__":
     unittest.main()

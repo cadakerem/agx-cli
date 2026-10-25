@@ -162,41 +162,38 @@ class Agent:
         reload_api_keys(workspace=self.workspace)
         self.reset_session(session_id=session_id)
 
-    def get_model_display_name(self) -> str:
-        model_id = self.router.current_model
-        if model_id == "auto":
-            return "auto (Smart Router)"
-
+    def format_model_label(self, model_id: str, is_auto: bool = False) -> str:
         provider = self.router.get_provider_for_model(model_id)
         effort = getattr(self.router, "current_effort", None)
         effort_tag = f" [{effort.upper()}]" if effort and provider == "gemini" else ""
 
         if provider == "groq":
             if "120b" in model_id.lower() or "gpt-oss" in model_id.lower():
-                return "Groq (gpt-oss-120b)"
+                return "Groq 120B LPU" if is_auto else "Groq (gpt-oss-120b)"
             elif "27b" in model_id.lower() or "qwen" in model_id.lower():
-                return "Groq (qwen-27b)"
+                return "Groq 27B LPU" if is_auto else "Groq (qwen-27b)"
             else:
                 short = model_id.split("/")[-1]
                 return f"Groq ({short})"
         elif provider == "nvidia":
             if "550b" in model_id.lower() or "ultra" in model_id.lower():
-                return "Nvidia (nemotron-550b)"
+                return "Nvidia Nemotron 550B" if is_auto else "Nvidia (nemotron-550b)"
             elif "30b" in model_id.lower() or "nano" in model_id.lower():
-                return "Nvidia (nemotron-30b)"
+                return "Nvidia Nemotron 30B" if is_auto else "Nvidia (nemotron-30b)"
             else:
                 short = model_id.split("/")[-1]
                 return f"Nvidia ({short})"
         elif provider == "gemini":
             short = model_id.split("/")[-1]
             if short.endswith("-high"):
-                return "Google (gemini-3.8-flash [HIGH])"
-            return f"Google ({short}{effort_tag})"
+                return "Google Gemini 3.8 Flash [HIGH]" if is_auto else "Google (gemini-3.8-flash [HIGH])"
+            base = "Google Gemini 3.8 Flash" if is_auto else f"Google ({short}{effort_tag})"
+            return f"{base}{effort_tag}" if is_auto and effort_tag else base
         elif provider == "openrouter":
             if "550b" in model_id.lower() or "nemotron" in model_id.lower():
-                return "OpenRouter (nemotron-550b:free)"
+                return "OpenRouter Nemotron 550B" if is_auto else "OpenRouter (nemotron-550b:free)"
             elif "gemma" in model_id.lower() or "31b" in model_id.lower():
-                return "OpenRouter (gemma-4-31b:free)"
+                return "OpenRouter Gemma 4 31B" if is_auto else "OpenRouter (gemma-4-31b:free)"
             else:
                 short = model_id.split("/")[-1]
                 return f"OpenRouter ({short})"
@@ -208,6 +205,14 @@ class Agent:
         else:
             short = model_id.split("/")[-1]
             return f"{provider.capitalize()} ({short})"
+
+    def get_model_display_name(self) -> str:
+        model_id = self.router.current_model
+        if model_id == "auto":
+            active_id = getattr(self, "last_resolved_model", None) or "openai/gpt-oss-120b"
+            resolved_label = self.format_model_label(active_id, is_auto=True)
+            return f"auto ({resolved_label})"
+        return self.format_model_label(model_id, is_auto=False)
 
     def get_quota_display(self) -> str:
         model_id = self.router.current_model
@@ -844,6 +849,4 @@ Active Workspace: {self.workspace}
 
         duration = time.time() - t0
         self.save_session()
-        if self.router.current_model == "auto":
-            self.last_resolved_model = None
         return final_answer, resolved_model, duration, total_tokens

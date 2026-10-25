@@ -1303,7 +1303,13 @@ class UIStreamHandler:
         sys.stdout.write("\n")
         sys.stdout.flush()
 
-def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None, workspace: Optional[str] = None) -> PromptSession:
+def create_prompt_session(
+    get_bottom_toolbar: Optional[Callable] = None,
+    workspace: Optional[str] = None,
+    agent: Optional[Any] = None,
+    input: Optional[Any] = None,
+    output: Optional[Any] = None
+) -> PromptSession:
     # Explicit noreverse prevents white background strip on Windows terminal
     style = Style.from_dict({
         "prompt": "bold #00d7ff",
@@ -1393,6 +1399,39 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None, workspa
         """Insert newline for multi-line editing (Ctrl+J / Ctrl+Enter)."""
         event.current_buffer.insert_text('\n')
 
+    local_ctrl_c = [0.0]
+
+    @kb.add('c-c')
+    def on_ctrl_c(event):
+        """Antigravity double Ctrl+C handler without dropping prompt line."""
+        b = event.current_buffer
+        if b.text:
+            b.text = ""
+            b.cursor_position = 0
+            if agent:
+                agent._last_ctrl_c = 0.0
+            local_ctrl_c[0] = 0.0
+            event.app.invalidate()
+            return
+
+        now = time.time()
+        last = getattr(agent, "_last_ctrl_c", local_ctrl_c[0]) if agent else local_ctrl_c[0]
+        if (now - last) < 3.0:
+            event.app.exit(result="__EXIT__")
+        else:
+            if agent:
+                agent._last_ctrl_c = now
+            local_ctrl_c[0] = now
+            event.app.invalidate()
+
+    if output is None:
+        try:
+            from prompt_toolkit.output.defaults import create_output
+            output = create_output()
+        except Exception:
+            from prompt_toolkit.output import DummyOutput
+            output = DummyOutput()
+
     session = PromptSession(
         history=FileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
@@ -1402,8 +1441,11 @@ def create_prompt_session(get_bottom_toolbar: Optional[Callable] = None, workspa
         bottom_toolbar=get_bottom_toolbar,
         reserve_space_for_menu=0,
         multiline=True,
+        refresh_interval=0.5,
         prompt_continuation=lambda w, l, s: HTML('<style fg="#555555">... </style>'),
-        style=style
+        style=style,
+        input=input,
+        output=output
     )
     # Prevent default buffer window from expanding to the full terminal height,
     # ensuring the toolbar sits snugly inline right under the prompt!

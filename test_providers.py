@@ -101,7 +101,9 @@ class TestMultiProviderArchitecture(unittest.TestCase):
 
         # 4. Auto mode
         agent.router.set_model("auto")
-        self.assertEqual(agent.get_model_display_name(), "auto (Smart Router)")
+        self.assertEqual(agent.get_model_display_name(), "auto (Groq 120B LPU)")
+        agent.last_resolved_model = "gemini/gemini-3.8-flash"
+        self.assertEqual(agent.get_model_display_name(), "auto (Google Gemini 3.8 Flash)")
         self.assertIn("groq", agent.get_quota_display())
         self.assertIn("gemini", agent.get_quota_display())
 

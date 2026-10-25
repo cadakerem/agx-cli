@@ -164,6 +164,8 @@ class LLMRouter:
         elif "gemini" in model_id.lower():
             if not getattr(self, "current_effort", None):
                 self.current_effort = "low"
+        else:
+            self.current_effort = None
         return True
 
     def stream_completion(

@@ -245,6 +245,46 @@ class TestRemoteBridge(unittest.TestCase):
         agent._last_ctrl_c = time.time()
         warning_out = tb()
         self.assertIn("press ctrl+c again to exit", str(warning_out))
+        self.assertIn("Groq 120B LPU", str(warning_out))
+
+    def test_create_prompt_session_ctrl_c_keybinding(self):
+        """Verify prompt session c-c handler clears buffer, sets warning, or exits on double Ctrl+C."""
+        from agent import Agent
+        from ui import create_prompt_session
+        from unittest.mock import MagicMock
+
+        agent = Agent(workspace=".")
+        session = create_prompt_session(agent=agent)
+        self.assertEqual(session.refresh_interval, 0.5)
+
+        # Find the c-c key binding
+        from prompt_toolkit.keys import Keys
+        c_c_handlers = [b for b in session.key_bindings.bindings if Keys.ControlC in b.keys]
+        self.assertTrue(len(c_c_handlers) > 0, "c-c key binding must be registered")
+        handler = c_c_handlers[0].handler
+
+        # Case 1: Buffer has text -> clears text without exiting
+        mock_event = MagicMock()
+        mock_event.current_buffer.text = "hello world"
+        handler(mock_event)
+        self.assertEqual(mock_event.current_buffer.text, "")
+        mock_event.app.exit.assert_not_called()
+        mock_event.app.invalidate.assert_called_once()
+
+        # Case 2: Buffer empty -> First Ctrl+C sets _last_ctrl_c and invalidates without exiting
+        mock_event.reset_mock()
+        mock_event.current_buffer.text = ""
+        agent._last_ctrl_c = 0.0
+        handler(mock_event)
+        self.assertGreater(agent._last_ctrl_c, 0.0)
+        mock_event.app.exit.assert_not_called()
+        mock_event.app.invalidate.assert_called_once()
+
+        # Case 3: Buffer empty -> Second Ctrl+C within 3s triggers exit("__EXIT__")
+        mock_event.reset_mock()
+        mock_event.current_buffer.text = ""
+        handler(mock_event)
+        mock_event.app.exit.assert_called_once_with(result="__EXIT__")
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,7 +61,7 @@ def make_toolbar(agent: Agent):
                     f'<style fg="#8be9fd">{right_msg}</style>'
                 )
 
-            mode_label = "auto" if agent.router.current_model == "auto" else "manual"
+            is_auto = agent.router.current_model == "auto"
             quota_label = agent.get_quota_display()
 
             is_remote_active = getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active()
@@ -79,7 +79,23 @@ def make_toolbar(agent: Agent):
                 appr_label = "Safe"
                 appr_style = "#8be9fd"
 
-            raw_text = f"{appr_label} · {mode_label} · {model_label} · {quota_label}{raw_remote}"
+            if is_auto:
+                active_id = getattr(agent, "last_resolved_model", None) or "openai/gpt-oss-120b"
+                sub_label = agent.format_model_label(active_id, is_auto=True)
+                raw_text = f"{appr_label} · auto · {sub_label} · {quota_label}{raw_remote}"
+                mode_model_html = (
+                    f'<style fg="#00d75f">auto</style>'
+                    f'<style fg="#555555"> · </style>'
+                    f'<style fg="#aaaaaa">{sub_label}</style>'
+                )
+            else:
+                raw_text = f"{appr_label} · manual · {model_label} · {quota_label}{raw_remote}"
+                mode_model_html = (
+                    f'<style fg="#00d75f">manual</style>'
+                    f'<style fg="#555555"> · </style>'
+                    f'<style fg="#aaaaaa">{model_label}</style>'
+                )
+
             padding = max(1, cols - len(raw_text) - 3)
 
             return HTML(
@@ -87,9 +103,7 @@ def make_toolbar(agent: Agent):
                 f'{" " * padding}'
                 f'<style fg="{appr_style}"><b>{appr_label}</b></style>'
                 f'<style fg="#555555"> · </style>'
-                f'<style fg="#00d75f">{mode_label}</style>'
-                f'<style fg="#555555"> · </style>'
-                f'<style fg="#aaaaaa">{model_label}</style>'
+                f'{mode_model_html}'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{quota_label}</style>'
                 f'{remote_tag}'
@@ -493,7 +507,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     return False
 
 def run_interactive(agent: Agent):
-    session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent), workspace=agent.workspace)
+    session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent), workspace=agent.workspace, agent=agent)
     print_banner(agent.router.current_model, agent.workspace)
 
     def get_prompt_message():
@@ -510,6 +524,9 @@ def run_interactive(agent: Agent):
                 agent._interrupted_input = ""
 
             raw_input = session.prompt(get_prompt_message, default=pre_fill)
+            if raw_input == "__EXIT__":
+                console.print("\n[dim]Session closed.[/dim]")
+                break
             agent._last_ctrl_c = 0.0
             last_ctrl_c = 0.0
 

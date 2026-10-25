@@ -365,22 +365,22 @@ VERIFIED_CODING_MODELS = [
         "features": ["1M Context", "1,500 RPD Free", "Deep Chain-of-Thought"]
     },
     {
-        "id": "openrouter/deepseek/deepseek-r1:free",
+        "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
         "provider": "openrouter",
-        "name": "DeepSeek-R1 (OpenRouter Free)",
+        "name": "Nemotron-3 Ultra 550B (OpenRouter Free)",
         "type": "Deep Reasoning & Architecture",
-        "params": "671B MoE",
-        "speed": "Fast (Community LPU/Cloud)",
-        "features": ["Free Community Tier", "Chain-of-Thought", "Deep Logic"]
+        "params": "550B MoE",
+        "speed": "Fast (Community Cloud)",
+        "features": ["Free Community Tier", "Chain-of-Thought", "550B MoE"]
     },
     {
-        "id": "openrouter/qwen/qwen-2.5-coder-32b-instruct:free",
+        "id": "openrouter/google/gemma-4-31b-it:free",
         "provider": "openrouter",
-        "name": "Qwen 2.5 Coder 32B (OpenRouter Free)",
-        "type": "Specialized Coding & Synthesis",
-        "params": "32B",
+        "name": "Google Gemma 4 31B (OpenRouter Free)",
+        "type": "Specialized Instruction & Coding",
+        "params": "31B",
         "speed": "Fast (Community Cloud)",
-        "features": ["Free Tier", "Fill-in-the-Middle", "Repo Refactoring"]
+        "features": ["Free Community Tier", "Instruction Tuned", "Fast Response"]
     },
     {
         "id": "mistral/codestral-latest",

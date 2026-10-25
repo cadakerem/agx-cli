@@ -88,27 +88,51 @@ def resolve_model_argument(arg: str) -> str:
         return "auto"
 
     active_models = get_active_available_models()
-    # Match by number [1-N] among active models first
+    # 1. Match by number [1-N] among active models first
     for m in active_models:
         if m["num"] == arg_clean:
             return m["id"]
 
+    # 2. Match exact ID in active models or available models
+    for m in active_models:
+        if m["id"].lower() == arg_clean:
+            return m["id"]
+    for m in AVAILABLE_MODELS:
+        if m["id"].lower() == arg_clean:
+            return m["id"]
+
     if arg_clean in ["auto", "smart", "hybrid"]:
         return "auto"
+
+    # 3. Match OpenRouter queries FIRST (strictly before Nvidia to prevent 550b/nemotron collision)
+    if any(k in arg_clean for k in ["openrouter", ":free", "free"]):
+        if any(k in arg_clean for k in ["gemma", "31b"]):
+            return "openrouter/google/gemma-4-31b-it:free"
+        return "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+
+    # 4. Nvidia NIM queries
     if any(k in arg_clean for k in ["550b", "ultra", "nemotron-3-ultra", "nemo-550b", "nemotron-550b"]):
         return "nvidia/nemotron-3-ultra-550b-a55b"
+    if any(k in arg_clean for k in ["30b", "nano", "nano-omni", "nemotron-3-nano"]):
+        return "nvidia/nemotron-3-nano-omni-30b-a30b"
+
+    # 5. Groq LPU queries
     if any(k in arg_clean for k in ["120b", "gpt-oss", "gpt-oss-120b", "groq-120b", "gpt"]):
         return "openai/gpt-oss-120b"
     if any(k in arg_clean for k in ["qwen", "27b", "qwen3.8", "qwen-27b"]):
         return "qwen/qwen3.8-27b"
-    if any(k in arg_clean for k in ["30b", "nano", "nano-omni", "nemotron-3-nano"]):
-        return "nvidia/nemotron-3-nano-omni-30b-a30b"
+
+    # 6. Gemini queries
     if any(k in arg_clean for k in ["flash-high", "gemini-high", "high"]):
         return "gemini/gemini-3.8-flash-high"
     if any(k in arg_clean for k in ["gemini", "flash"]):
         return "gemini/gemini-3.8-flash"
 
-    # Match by prefix in active models first, then all available
+    # 7. Gemma fallback
+    if "gemma" in arg_clean:
+        return "openrouter/google/gemma-4-31b-it:free"
+
+    # 8. Match by prefix in active models first, then all available
     for m in active_models:
         if m["id"].lower().startswith(arg_clean):
             return m["id"]
@@ -380,7 +404,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 console.print(f"[dim]Keeping active model:[/dim] [bold cyan]{agent.router.current_model}[/bold cyan]\n")
                 return False
 
-            model_arg = resolve_model_argument(chosen["id"])
+            model_arg = chosen["id"]
             effort = chosen.get("selected_effort")
         else:
             parts = arg.strip().split()

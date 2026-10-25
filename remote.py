@@ -429,22 +429,25 @@ class TelegramRemoteBridge:
 
         elif raw_cmd in ["/model", "/models"]:
             if not arg:
+                from ui import get_active_available_models
                 active = self.agent.get_model_display_name()
-                models_msg = (
-                    f"🧠 *Active Model*: `{active}`\n\n"
-                    f"Available models:\n"
-                    f"1. `auto` – Smart Hybrid Router (550B & 120B)\n"
-                    f"2. `120b` – Groq (gpt-oss-120b)\n"
-                    f"3. `550b` – Nvidia (nemotron-550b)\n"
-                    f"4. `27b` – Groq (qwen-27b)\n"
-                    f"5. `30b` – Nvidia (nemotron-30b)\n\n"
-                    f"Switch with: `/model <num or name>`"
-                )
+                lines = [f"🧠 *Active Model*: `{active}`\n", "Available models:"]
+                for m in get_active_available_models():
+                    lines.append(f"{m['num']}. `{m['id']}` – {m['name']}")
+                lines.append("\nSwitch with: `/model <num or name>`")
+                models_msg = "\n".join(lines)
                 self.client.send_message(chat_id, models_msg)
             else:
                 from cli import resolve_model_argument
-                target = resolve_model_argument(arg)
-                self.agent.router.set_model(target)
+                parts = arg.strip().split()
+                effort = None
+                if len(parts) > 1 and parts[-1].lower() in ["low", "medium", "high"]:
+                    effort = parts[-1].lower()
+                    model_query = " ".join(parts[:-1])
+                else:
+                    model_query = arg
+                target = resolve_model_argument(model_query)
+                self.agent.router.set_model(target, effort=effort)
                 self.agent.last_resolved_model = target if target != "auto" else None
                 new_name = self.agent.get_model_display_name()
                 console.print(f"[cyan]● Remote Model Switch:[/cyan] {target} ({new_name})")

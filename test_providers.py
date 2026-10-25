@@ -80,5 +80,50 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         self.assertEqual(active[0]["num"], "1")
         self.assertEqual(active[1]["num"], "2")
 
+    def test_model_display_names_and_quotas(self):
+        """Verify prompt status bar correctly maps providers, efforts, and dynamic quotas."""
+        from agent import Agent
+        agent = Agent(workspace=".")
+
+        # 1. OpenRouter Nemotron Free
+        agent.router.set_model("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        self.assertEqual(agent.get_model_display_name(), "OpenRouter (nemotron-550b:free)")
+        self.assertIn("req", agent.get_quota_display())
+
+        # 2. Gemini Flash with LOW effort
+        agent.router.set_model("gemini/gemini-3.8-flash", effort="low")
+        self.assertEqual(agent.get_model_display_name(), "Google (gemini-3.8-flash [LOW])")
+        self.assertIn("req", agent.get_quota_display())
+
+        # 3. Gemini Flash with HIGH effort
+        agent.router.set_model("gemini/gemini-3.8-flash", effort="high")
+        self.assertEqual(agent.get_model_display_name(), "Google (gemini-3.8-flash [HIGH])")
+
+        # 4. Auto mode
+        agent.router.set_model("auto")
+        self.assertEqual(agent.get_model_display_name(), "auto (Smart Router)")
+        self.assertIn("groq", agent.get_quota_display())
+        self.assertIn("gemini", agent.get_quota_display())
+
+    def test_resolve_model_argument_no_hijacking(self):
+        """Ensure OpenRouter models with 550b/nemotron in name are never hijacked to Nvidia NIM."""
+        from cli import resolve_model_argument
+        self.assertEqual(
+            resolve_model_argument("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"),
+            "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+        )
+        self.assertEqual(
+            resolve_model_argument("openrouter nemotron"),
+            "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+        )
+        self.assertEqual(
+            resolve_model_argument("openrouter"),
+            "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+        )
+        self.assertEqual(
+            resolve_model_argument("nemotron"),
+            "nvidia/nemotron-3-ultra-550b-a55b"
+        )
+
 if __name__ == "__main__":
     unittest.main()

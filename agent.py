@@ -163,39 +163,83 @@ class Agent:
         self.reset_session(session_id=session_id)
 
     def get_model_display_name(self) -> str:
-        if self.router.current_model == "auto":
-            return "auto (Groq 120B LPU)"
-        else:
-            model_id = self.router.current_model
+        model_id = self.router.current_model
+        if model_id == "auto":
+            return "auto (Smart Router)"
 
-        model_lower = model_id.lower()
-        if "550b" in model_lower or "nemotron-3-ultra" in model_lower:
-            return "Nvidia (nemotron-550b)"
-        elif "120b" in model_lower or "gpt-oss-120b" in model_lower:
-            return "Groq (gpt-oss-120b)"
-        elif "qwen" in model_lower:
-            return "Groq (qwen-27b)"
-        elif "nano-omni-30b" in model_lower or "30b" in model_lower:
-            return "Nvidia (nemotron-30b)"
-        elif "nvidia" in model_lower:
+        provider = self.router.get_provider_for_model(model_id)
+        effort = getattr(self.router, "current_effort", None)
+        effort_tag = f" [{effort.upper()}]" if effort and provider == "gemini" else ""
+
+        if provider == "groq":
+            if "120b" in model_id.lower() or "gpt-oss" in model_id.lower():
+                return "Groq (gpt-oss-120b)"
+            elif "27b" in model_id.lower() or "qwen" in model_id.lower():
+                return "Groq (qwen-27b)"
+            else:
+                short = model_id.split("/")[-1]
+                return f"Groq ({short})"
+        elif provider == "nvidia":
+            if "550b" in model_id.lower() or "ultra" in model_id.lower():
+                return "Nvidia (nemotron-550b)"
+            elif "30b" in model_id.lower() or "nano" in model_id.lower():
+                return "Nvidia (nemotron-30b)"
+            else:
+                short = model_id.split("/")[-1]
+                return f"Nvidia ({short})"
+        elif provider == "gemini":
             short = model_id.split("/")[-1]
-            return f"Nvidia ({short})"
+            if short.endswith("-high"):
+                return "Google (gemini-3.8-flash [HIGH])"
+            return f"Google ({short}{effort_tag})"
+        elif provider == "openrouter":
+            if "550b" in model_id.lower() or "nemotron" in model_id.lower():
+                return "OpenRouter (nemotron-550b:free)"
+            elif "gemma" in model_id.lower() or "31b" in model_id.lower():
+                return "OpenRouter (gemma-4-31b:free)"
+            else:
+                short = model_id.split("/")[-1]
+                return f"OpenRouter ({short})"
+        elif provider == "mistral":
+            return "Mistral (codestral-22b)"
+        elif provider == "ollama":
+            short = model_id.split("/")[-1]
+            return f"Ollama ({short})"
         else:
             short = model_id.split("/")[-1]
-            return f"Groq ({short})"
+            return f"{provider.capitalize()} ({short})"
 
     def get_quota_display(self) -> str:
+        model_id = self.router.current_model
+        provider = self.router.get_provider_for_model(model_id) if model_id != "auto" else "auto"
+
         nvc = TRACKER.data.get("nvidia_credits", {})
         rem_cred = nvc.get("remaining_credits", 1000)
         grl = TRACKER.data.get("groq_rate_limits", {})
-        rem_req = grl.get("remaining_requests", 1000)
+        rem_groq = grl.get("remaining_requests", 1000)
 
-        if self.router.current_model == "auto":
-            return f"{rem_req} req · {rem_cred} cred"
-        elif "nvidia" in self.router.current_model.lower():
+        gem_used = TRACKER.data.get("providers", {}).get("gemini", {}).get("requests", 0)
+        rem_gemini = max(0, 1500 - gem_used)
+
+        or_used = TRACKER.data.get("providers", {}).get("openrouter", {}).get("requests", 0)
+        rem_openrouter = max(0, 200 - or_used)
+
+        if model_id == "auto":
+            return f"{rem_groq} groq · {rem_gemini} gemini"
+        elif provider == "groq":
+            return f"{rem_groq} req"
+        elif provider == "nvidia":
             return f"{rem_cred} cred"
+        elif provider == "gemini":
+            return f"{rem_gemini} req"
+        elif provider == "openrouter":
+            return f"{rem_openrouter} req"
+        elif provider == "mistral":
+            return "FIM quota"
+        elif provider == "ollama":
+            return "offline"
         else:
-            return f"{rem_req} req"
+            return f"{rem_groq} req"
 
     def build_system_prompt(self, force_refresh: bool = False) -> str:
         if self._system_prompt_cache and not force_refresh:

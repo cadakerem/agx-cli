@@ -159,6 +159,11 @@ class LLMRouter:
         self.current_model = model_id
         if effort:
             self.current_effort = effort
+        elif "high" in model_id.lower():
+            self.current_effort = "high"
+        elif "gemini" in model_id.lower():
+            if not getattr(self, "current_effort", None):
+                self.current_effort = "low"
         return True
 
     def stream_completion(

@@ -201,5 +201,50 @@ class TestRemoteBridge(unittest.TestCase):
         self.assertTrue(hasattr(cli, "time"), "cli module must have 'time' imported at module level")
         self.assertTrue(callable(getattr(cli.time, "sleep", None)), "cli.time.sleep must be callable")
 
+    def test_voice_commands_and_settings(self):
+        """Verify /voice remote commands configure speakers and modes."""
+        agent_mock = MagicMock()
+        bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
+        bridge.client.send_message = MagicMock()
+
+        # 1. Status overview
+        bridge._handle_command(5716841896, "/voice")
+        self.assertTrue(bridge.client.send_message.called)
+        msg = bridge.client.send_message.call_args[0][1]
+        self.assertIn("Sesli Yanıt Ayarları", msg)
+
+        # 2. Switch to Emel
+        bridge._handle_command(5716841896, "/voice emel")
+        self.assertEqual(bridge.tts_voice, "tr-TR-EmelNeural")
+
+        # 3. Switch to Ahmet
+        bridge._handle_command(5716841896, "/voice ahmet")
+        self.assertEqual(bridge.tts_voice, "tr-TR-AhmetNeural")
+
+        # 4. Mode toggles
+        bridge._handle_command(5716841896, "/voice always")
+        self.assertEqual(bridge.voice_reply_mode, "always")
+
+        bridge._handle_command(5716841896, "/voice off")
+        self.assertEqual(bridge.voice_reply_mode, "off")
+
+    def test_cli_double_ctrl_c_toolbar(self):
+        """Verify Antigravity-style double Ctrl+C exit protection renders in toolbar."""
+        import time
+        from agent import Agent
+        from cli import make_toolbar
+
+        agent = Agent(workspace=".")
+        tb = make_toolbar(agent)
+
+        # Normal toolbar
+        normal_out = tb()
+        self.assertIn("Safe", str(normal_out))
+
+        # First Ctrl+C sets timestamp
+        agent._last_ctrl_c = time.time()
+        warning_out = tb()
+        self.assertIn("press ctrl+c again to exit", str(warning_out))
+
 if __name__ == "__main__":
     unittest.main()

@@ -45,8 +45,23 @@ def make_toolbar(agent: Agent):
             # Use cols - 3 to strictly prevent Windows console auto-wrap and ghost lines
             line = "─" * max(10, cols - 3)
 
-            mode_label = "auto" if agent.router.current_model == "auto" else "manual"
+            now = time.time()
+            last_ctrl_c = getattr(agent, "_last_ctrl_c", 0.0)
             model_label = agent.get_model_display_name()
+
+            # Antigravity double Ctrl+C exit protection warning in toolbar
+            if (now - last_ctrl_c) < 3.0:
+                left_msg = "press ctrl+c again to exit"
+                right_msg = model_label
+                gap = max(1, cols - len(left_msg) - len(right_msg) - 3)
+                return HTML(
+                    f'<style fg="#555555">{line}</style>\n'
+                    f'<style fg="#ffb86c"><b>{left_msg}</b></style>'
+                    f'{" " * gap}'
+                    f'<style fg="#8be9fd">{right_msg}</style>'
+                )
+
+            mode_label = "auto" if agent.router.current_model == "auto" else "manual"
             quota_label = agent.get_quota_display()
 
             is_remote_active = getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active()
@@ -486,6 +501,8 @@ def run_interactive(agent: Agent):
         line = "─" * max(10, cols - 3)
         return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
 
+    last_ctrl_c = 0.0
+
     while True:
         try:
             pre_fill = getattr(agent, "_interrupted_input", "")
@@ -493,6 +510,8 @@ def run_interactive(agent: Agent):
                 agent._interrupted_input = ""
 
             raw_input = session.prompt(get_prompt_message, default=pre_fill)
+            agent._last_ctrl_c = 0.0
+            last_ctrl_c = 0.0
 
             # Check if prompt was interrupted by incoming Telegram turn
             if raw_input == "__REMOTE_ACTIVE__":
@@ -547,7 +566,16 @@ def run_interactive(agent: Agent):
                 if hasattr(agent, "turn_lock"):
                     agent.turn_lock.release()
 
-        except (KeyboardInterrupt, EOFError):
+        except KeyboardInterrupt:
+            now = time.time()
+            if now - last_ctrl_c < 3.0:
+                console.print("\n[dim]Session closed.[/dim]")
+                break
+            else:
+                last_ctrl_c = now
+                agent._last_ctrl_c = now
+                continue
+        except EOFError:
             console.print("\n[dim]Session closed.[/dim]")
             break
 

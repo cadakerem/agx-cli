@@ -201,6 +201,51 @@ class TelegramClient:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.read()
 
+    def send_voice(
+        self,
+        chat_id: int,
+        voice_bytes: bytes,
+        caption: Optional[str] = None,
+        filename: str = "response.mp3"
+    ) -> Dict[str, Any]:
+        """Sends voice audio file via Telegram sendVoice endpoint using multipart/form-data."""
+        import uuid, io
+        boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
+        body = io.BytesIO()
+
+        # chat_id field
+        body.write(f"--{boundary}\r\n".encode("utf-8"))
+        body.write(f'Content-Disposition: form-data; name="chat_id"\r\n\r\n{chat_id}\r\n'.encode("utf-8"))
+
+        if caption:
+            caption_short = caption[:1000]
+            body.write(f"--{boundary}\r\n".encode("utf-8"))
+            body.write(f'Content-Disposition: form-data; name="caption"\r\n\r\n{caption_short}\r\n'.encode("utf-8"))
+
+        # voice field
+        body.write(f"--{boundary}\r\n".encode("utf-8"))
+        body.write(f'Content-Disposition: form-data; name="voice"; filename="{filename}"\r\n'.encode("utf-8"))
+        body.write(b"Content-Type: audio/mpeg\r\n\r\n")
+        body.write(voice_bytes)
+        body.write(b"\r\n")
+
+        body.write(f"--{boundary}--\r\n".encode("utf-8"))
+
+        url = self._BASE_URL.format(token=self.bot_token, method="sendVoice")
+        req = urllib.request.Request(
+            url,
+            data=body.getvalue(),
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        )
+        with self._lock:
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    raw = resp.read().decode("utf-8")
+                    return json.loads(raw)
+            except Exception as e:
+                console.print(f"[bold red]Failed to send voice message:[/bold red] {e}")
+                return {}
+
 class TelegramRemoteBridge:
     """
     On-Demand Telegram bridge connecting an AGX Agent to mobile Telegram chat.
@@ -215,6 +260,8 @@ class TelegramRemoteBridge:
         self.worker_thread: Optional[threading.Thread] = None
         self.bot_info: Dict[str, Any] = {}
         self._pending_approvals: Dict[str, Dict[str, Any]] = {}
+        self.tts_voice: str = "tr-TR-AhmetNeural"
+        self.voice_reply_mode: str = "auto"  # 'auto', 'always', 'off'
 
     def is_active(self) -> bool:
         """Returns True if the background bridge thread is alive and running."""
@@ -627,8 +674,40 @@ class TelegramRemoteBridge:
                     f"• `/approval strict` – Prompts on every action"
                 )
 
+        elif raw_cmd in ["/voice", "/tts", "/speaker"]:
+            arg_lower = (arg or "").lower().strip()
+            if arg_lower in ["ahmet", "male", "erkek"]:
+                self.tts_voice = "tr-TR-AhmetNeural"
+                self.client.send_message(chat_id, "🎙️ *Konuşmacı Güncellendi*: Ahmet (Doğal Erkek Neural Sesi)")
+            elif arg_lower in ["emel", "female", "kadin", "kadın"]:
+                self.tts_voice = "tr-TR-EmelNeural"
+                self.client.send_message(chat_id, "🎙️ *Konuşmacı Güncellendi*: Emel (Doğal Kadın Neural Sesi)")
+            elif arg_lower in ["always", "on", "ac", "aç"]:
+                self.voice_reply_mode = "always"
+                self.client.send_message(chat_id, "🔊 *Sesli Yanıt Modu*: DAİMA SESLİ AÇIK (Yazsan da konuşsan da sesli yanıt gelir).")
+            elif arg_lower in ["auto", "otomatik"]:
+                self.voice_reply_mode = "auto"
+                self.client.send_message(chat_id, "🎙️ *Sesli Yanıt Modu*: OTOMATİK (Sesli mesaj attığında sesle yanıt verir).")
+            elif arg_lower in ["off", "kapat", "mute"]:
+                self.voice_reply_mode = "off"
+                self.client.send_message(chat_id, "🔇 *Sesli Yanıt Modu*: KAPALI (Sadece metin olarak yanıt verir).")
+            else:
+                curr_voice = "Ahmet (Erkek Neural)" if "Ahmet" in self.tts_voice else "Emel (Kadın Neural)"
+                self.client.send_message(
+                    chat_id,
+                    f"🎙️ *AGX Sesli Yanıt Ayarları*\n\n"
+                    f"• *Mevcut Konuşmacı*: `{curr_voice}` (`{self.tts_voice}`)\n"
+                    f"• *Mod*: `{self.voice_reply_mode.upper()}`\n\n"
+                    f"Komutlar:\n"
+                    f"• `/voice ahmet` – Ahmet (Doğal Erkek Sesi)\n"
+                    f"• `/voice emel` – Emel (Doğal Kadın Sesi)\n"
+                    f"• `/voice auto` – Sesli mesaja sesle yanıt ver (varsayılan)\n"
+                    f"• `/voice always` – Her yanıtta sesli özet gönder\n"
+                    f"• `/voice off` – Sesli yanıtları kapat"
+                )
+
         else:
-            self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /test-loop, /approval, /stop")
+            self.client.send_message(chat_id, f"❓ Unknown remote command: `{raw_cmd}`. Try /status, /model, /git, /usage, /thought, /test-loop, /approval, /voice, /stop")
 
     def transcribe_voice(self, audio_bytes: bytes, filename: str = "voice.ogg") -> str:
         """Transcribes voice audio using Groq Whisper LPU API with zero LLM text token cost."""
@@ -675,8 +754,8 @@ class TelegramRemoteBridge:
             console.print(f"[bold green]✔ Groq Whisper:[/bold green] \"{transcribed}\"")
             self.client.send_message(chat_id, f"🗣️ *Transkript*: \"_{transcribed}_\"")
 
-            # Route transcribed speech as normal prompt
-            self._handle_prompt(chat_id, transcribed)
+            # Route transcribed speech as voice prompt (triggers spoken reply)
+            self._handle_prompt(chat_id, transcribed, is_voice_prompt=True)
         except Exception as e:
             console.print(f"[bold red]Voice transcription error:[/bold red] {e}")
             self.client.send_message(chat_id, f"❌ *Transcription Error*: `{e}`")
@@ -808,7 +887,60 @@ class TelegramRemoteBridge:
         finally:
             self._pending_approvals.pop(req_id, None)
 
-    def _handle_prompt(self, chat_id: int, prompt: str):
+    def synthesize_voice(self, text: str, voice_name: Optional[str] = None) -> Optional[bytes]:
+        """
+        Synthesizes high-fidelity spoken audio using Microsoft Edge Neural TTS.
+        Falls back to gTTS if Edge-TTS is temporarily unreachable.
+        """
+        import asyncio, edge_tts, tempfile, re
+
+        clean = re.sub(r'```[\s\S]*?```', '', text)
+        clean = re.sub(r'`[^`]*`', '', clean)
+        clean = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', clean)
+        clean = re.sub(r'[*_#~>]', '', clean)
+        clean = " ".join([l.strip() for l in clean.splitlines() if l.strip()])
+
+        sentences = re.split(r'(?<=[.!?])\s+', clean)
+        spoken = ""
+        for s in sentences:
+            if len(spoken) + len(s) < 280:
+                spoken = f"{spoken} {s}".strip()
+            else:
+                break
+        if not spoken:
+            spoken = clean[:250].strip()
+        if not spoken:
+            spoken = "İşlem başarıyla tamamlandı."
+
+        target_voice = voice_name or getattr(self, "tts_voice", "tr-TR-AhmetNeural")
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+            tmp_path = f.name
+        try:
+            comm = edge_tts.Communicate(spoken, target_voice)
+            asyncio.run(comm.save(tmp_path))
+            if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
+                with open(tmp_path, "rb") as af:
+                    return af.read()
+        except Exception as e:
+            console.print(f"[dim yellow]Edge-TTS fallback notice: {e}[/dim yellow]")
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+        try:
+            from gtts import gTTS
+            import io
+            bio = io.BytesIO()
+            gTTS(text=spoken, lang="tr").write_to_fp(bio)
+            return bio.getvalue()
+        except Exception:
+            return None
+
+    def _handle_prompt(self, chat_id: int, prompt: str, is_voice_prompt: bool = False):
         if hasattr(self.agent, "turn_lock"):
             if not self.agent.turn_lock.acquire(blocking=False):
                 self.client.send_message(chat_id, "⏳ *Agent Busy*: Another task is currently running in the local terminal. Please wait...")
@@ -928,6 +1060,14 @@ class TelegramRemoteBridge:
                 answer += perf_footer
 
                 self.client.send_message(chat_id, answer)
+
+                # Send high-fidelity spoken neural voice reply
+                should_voice = is_voice_prompt or getattr(self, "voice_reply_mode", "auto") == "always"
+                if should_voice and getattr(self, "voice_reply_mode", "auto") != "off":
+                    self.client.send_chat_action(chat_id, "record_voice")
+                    voice_bytes = self.synthesize_voice(answer)
+                    if voice_bytes:
+                        self.client.send_voice(chat_id, voice_bytes, caption="🎙️ AGX Sesli Yanıtı")
 
             except Exception as e:
                 handler.finish_turn()

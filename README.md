@@ -6,7 +6,7 @@
 [![Nvidia NIM](https://img.shields.io/badge/Nvidia%20Cloud-Nemotron%20550B-76B900?logo=nvidia&logoColor=white)](https://build.nvidia.com/)
 [![OpenRouter](https://img.shields.io/badge/OpenRouter-Free%20Community%20Tier-6366F1?logo=openrouter&logoColor=white)](https://openrouter.ai/)
 [![Telegram](https://img.shields.io/badge/Telegram%20Remote-Dual--Screen-26A5E4?logo=telegram&logoColor=white)](https://telegram.org/)
-[![Tests](https://img.shields.io/badge/Tests-84%2F84%20Passing-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
+[![Tests](https://img.shields.io/badge/Tests-89%2F89%20Passing-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **AGX** is an elite, high-throughput autonomous CLI pair-programming agent replicating and expanding upon the **Google Antigravity (`agy`)** terminal experience with zero API cost. Engineered with a multi-cloud smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), Antigravity-style arrow key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input.
@@ -292,7 +292,7 @@ You can control AGX directly from Telegram chat:
 
 ## 🧪 Test Coverage & Verification
 
-AGX enforces strict Test-Driven Development with **84 comprehensive unit tests**:
+AGX enforces strict Test-Driven Development with **89 comprehensive unit tests**:
 
 ```bash
 python -m unittest discover -s . -p "test_*.py"
@@ -300,19 +300,18 @@ python -m unittest discover -s . -p "test_*.py"
 
 | Test Suite | Tests | Verification Scope |
 |---|---|---|
-| `test_providers.py` | 5 | Multi-cloud endpoints, effort toggling, key normalization & dynamic filtering |
-| `test_usage.py` | 5 | Unicode block bars, rate limit countdowns, credit deductions |
-| `test_router.py` | 13 | Smart intent classification, failover cascades, token accounting |
-| `test_remote.py` | 9 | Telegram bridge, concurrent turns, whisper audio, live tool mirrors |
-| `test_security.py` | 8 | Unified diff generation, dangerous command interception, safe/strict modes |
-| `test_compaction.py`| 4 | Manual and autonomous context compression without prompt corruption |
-| `test_tasks.py` | 6 | Daemon process execution, log streaming, tree kill signals |
-| `test_subagent.py` | 6 | Read-only sandboxing, multi-file audit routing, credit shield |
-| `test_loop.py` | 4 | Autonomous test-and-repair loop cycles and failure healing |
-| `test_search_files.py`| 4 | High-speed regex workspace indexing |
-| `test_web_tools.py`| 4 | DuckDuckGo search and clean web document extraction |
-| `test_config_keys.py`| 5 | 7-tier hierarchical credential resolution |
-| `test_cli.py` | 11 | Slash commands, autocompletion, session restoration |
+| `test_approval_modes.py` | 9 | Safe, YOLO/Auto, and Strict security modes & confirmation policies |
+| `test_compact.py` | 7 | Manual & autonomous context compression without prompt corruption |
+| `test_config_keys.py` | 9 | 7-tier hierarchical credential resolution & key persistence |
+| `test_providers.py` | 7 | Multi-cloud endpoints, effort toggling, key normalization & dynamic filtering |
+| `test_remote.py` | 12 | Telegram dual-screen bridge, Groq Whisper STT & Edge Neural Voice TTS |
+| `test_safety.py` | 11 | Unified diff previews, command interception & Antigravity double Ctrl+C |
+| `test_search_files.py` | 7 | High-speed regex workspace indexing & noise filtering |
+| `test_subagent.py` | 6 | Read-only sandboxing, multi-file audit routing & credit shield |
+| `test_tasks.py` | 7 | Daemon process execution, log streaming & tree kill signals |
+| `test_test_loop.py` | 3 | Autonomous test-and-repair loop cycles & failure healing |
+| `test_usage.py` | 5 | Unicode block bars, rate limit countdowns & dynamic provider quotas |
+| `test_web_tools.py` | 6 | Zero-cost DuckDuckGo search & clean web document extraction |
 
 ---
 

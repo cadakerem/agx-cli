@@ -12,20 +12,23 @@ from subagent import run_subagent
 from router import LLMRouter
 
 class TestSearchFiles(unittest.TestCase):
+    def setUp(self):
+        self.agx_dir = str(Path(__file__).parent)
+
     def test_search_files_real_match(self):
         # Search for a known function in the agx directory
-        res = tool_search_files(pattern="def stream_completion", path=".")
+        res = tool_search_files(pattern="def stream_completion", path=self.agx_dir)
         self.assertIn("Found", res)
         self.assertIn("router.py", res)
         self.assertIn("def stream_completion", res)
 
     def test_search_files_no_match(self):
         pat = "NON_EXISTENT_" + "NEVER_MATCH_XYZ_88888"
-        res = tool_search_files(pattern=pat, path=".")
+        res = tool_search_files(pattern=pat, path=self.agx_dir)
         self.assertIn("No matches found", res)
 
     def test_search_files_invalid_regex(self):
-        res = tool_search_files(pattern="[unclosed-regex", path=".")
+        res = tool_search_files(pattern="[unclosed-regex", path=self.agx_dir)
         self.assertIn("Error: Invalid regex pattern", res)
 
     def test_search_files_nonexistent_path(self):

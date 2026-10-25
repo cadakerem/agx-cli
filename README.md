@@ -176,8 +176,11 @@ python cli.py --remote
 | Command | Shortcut | Description |
 |---|---|---|
 | `/help` | `/h` | Display the interactive help manual and command table |
+| `/agx` | `/ag`, `/agy` | Show AGX architecture, customizations, and system overview |
+| `/agx-customizations` | `/customizations` | Detailed guide to customizing AGX (rules, skills, models, hooks) |
 | `/model [id]` | `/mod`, `/mo` | Open interactive model selector (`↑/↓` select, `←/→` toggle effort) |
 | `/models` | `/mods` | List verified active coding models table with specs and speed metrics |
+| `/remote-control` | `/remote`, `/rc` | Start/stop Telegram Remote Bridge with concurrent dual-screen sync |
 | `/approval [mode]`| `/yolo`, `/safe`| Switch approval tier: `auto` (autonomous), `smart` (safe), `strict` (ask all) |
 | `/tasks` | `/task`, `/ps` | List all active and recent background daemon tasks and PIDs |
 | `/kill <id>` | | Terminate a running background task by ID (`/kill 1` or `/kill task_001`) |
@@ -192,10 +195,80 @@ python cli.py --remote
 | `/skills` | `/sk` | List all dynamic agent skills (symlinked from Obsidian AI-Brain) |
 | `/<skill-name>` | | Direct invocation of specialized agent skills (e.g. `/code-review`) |
 | `/rules` | `/ru` | Display active global operating rules loaded from `Rules.md` |
-| `/history` | `/hi`, `/hist` | View interactive session message log table |
+| `/sessions` | `/ses`, `/session`| List saved conversation sessions across all workspaces |
 | `/resume [id]` | `/res` | Restore previous session state from JSONL storage |
+| `/history` | `/hi`, `/hist` | View interactive session message log table |
 | `/clear` | `/cls`, `/cl` | Clear console screen and initialize a clean conversation turn |
 | `/exit` | `/quit`, `/q` | Exit AGX session safely saving all state |
+
+---
+
+## 📡 Telegram Remote Bridge & Groq Whisper Voice Control
+
+AGX includes a production-grade, concurrent **Telegram Remote Bridge** (`remote.py`) allowing you to code and supervise your local repository from anywhere in the world on your smartphone.
+
+```
+┌─────────────────────────────────┐                 ┌─────────────────────────────┐
+│       Desktop / Terminal        │                 │    Telegram Mobile App      │
+│  (CLI interactive prompt active)│ ◄─────────────► │   (Text, Voice Notes, UI)   │
+└────────────────┬────────────────┘  Concurrent     └──────────────┬──────────────┘
+                 │                   Dual-Screen                   │
+                 ▼                                                 ▼
+        ┌─────────────────────────────────────────────────────────────────┐
+        │                 TelegramRemoteBridge Daemon                     │
+        │  • Long-polling worker on daemon thread                         │
+        │  • Groq Whisper LPU (whisper-large-v3) 0.3s Voice Transcription │
+        │  • Inline Keyboard Security Approvals (APPROVE / DENY)          │
+        │  • Post-turn Git Diff Summary Notifications                     │
+        └─────────────────────────────────────────────────────────────────┘
+```
+
+### 1. 🎙️ Sending Voice Notes (Sesli Mesaj ile Kodlama)
+
+You can speak naturally to AGX using Telegram voice notes (in Turkish or English):
+
+1. Open your Telegram chat with your AGX bot (e.g. `@your_agx_bot`).
+2. **Hold the microphone button**, speak your prompt (e.g., *"Tüm testleri çalıştır ve hataları düzelt"*, *"Router dosyasına yeni model ekle"*), and release.
+3. AGX automatically:
+   - Downloads the `.ogg`/`.opus` audio file from Telegram.
+   - Transcribes it with **Groq Whisper LPU (`whisper-large-v3`)** in **~0.3 seconds**.
+   - Echoes the transcription back to Telegram (`🗣️ Transkript: "..."`) and prints it on your terminal.
+   - Executes the prompt immediately with autonomous tool calls, file editing, or git actions.
+   - Replies to Telegram with the completed answer and a concise `git diff --stat` summary!
+
+### 2. 🚀 Starting & Stopping Remote Control
+
+* **From inside an active AGX session:**
+  ```text
+  /remote         # Start the Telegram Remote Bridge
+  /remote stop    # Detach and stop the bridge at any time
+  ```
+* **At startup from your terminal:**
+  ```bash
+  python cli.py --remote    # Or: python cli.py -r
+  ```
+* **Status Indicator:**
+  When active, the bottom status bar renders a cyan `· [REMOTE ON]` badge.
+
+### 3. 🔐 Security & Inline Approvals
+
+* **Strict Whitelist:** Only Telegram chat IDs defined in `~/.agx/telegram.json` or `TELEGRAM_CHAT_ID` are processed. Unauthorized messages are immediately dropped.
+* **Mobile Confirmation:** In `safe` or `strict` approval mode, high-risk bash commands and critical file overwrites pause execution and push **Inline Keyboard Buttons** (`[✔ Approve]` / `[✖ Deny]`) to your phone.
+
+### 4. 📱 Remote Slash Commands
+
+You can control AGX directly from Telegram chat:
+
+| Telegram Command | Action |
+|---|---|
+| `/status` | View system status, active model, workspace, and loaded memory |
+| `/model` | List all verified models or switch active model (`/model gemini high`, `/model 120b`) |
+| `/thought` | Read full chain-of-thought / reasoning trace of the last turn |
+| `/git` | Execute workspace git operations (`/git status`, `/git diff`) |
+| `/usage` | Inspect live Groq, Gemini, OpenRouter, and Nvidia quotas |
+| `/test-loop <cmd>` | Launch autonomous test and repair loop remotely (`/test-loop pytest`) |
+| `/approval <mode>` | Switch security tier remotely (`/approval yolo`, `/approval safe`) |
+| `/stop` | Disconnect the remote bridge session safely |
 
 ---
 

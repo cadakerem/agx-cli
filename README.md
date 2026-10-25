@@ -1,6 +1,7 @@
 # ⚡ AGX — Autonomous Antigravity Terminal Agent & Multi-Cloud Hub
 
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-blueviolet.svg)](https://github.com/cadakerem/Sandbox)
 [![Groq LPU](https://img.shields.io/badge/Groq%20LPU-300%2B%20tok%2Fs-F55036?logo=groq&logoColor=white)](https://groq.com/)
 [![Google Gemini](https://img.shields.io/badge/Google%20Gemini-1M%20Context%20%7C%201500%20RPD-4285F4?logo=google&logoColor=white)](https://aistudio.google.com/)
 [![Nvidia NIM](https://img.shields.io/badge/Nvidia%20Cloud-Nemotron%20550B-76B900?logo=nvidia&logoColor=white)](https://build.nvidia.com/)
@@ -9,7 +10,7 @@
 [![Tests](https://img.shields.io/badge/Tests-91%2F91%20Passing-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **AGX** is an elite, high-throughput autonomous CLI pair-programming agent replicating and expanding upon the **Google Antigravity (`agy`)** terminal experience with zero API cost. Engineered with a multi-cloud smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), Antigravity-style arrow key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input.
+> **AGX** is an elite, high-throughput autonomous CLI pair-programming agent replicating and expanding upon the **Google Antigravity (`agy`)** terminal experience with zero API cost. Engineered with a multi-cloud smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), Antigravity-style arrow key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input and Microsoft Edge Neural voice synthesis.
 
 ---
 
@@ -20,9 +21,17 @@
   * **📚 Large Context & Codebase Exploration (Google Gemini 3.8 Flash):** **1,000,000 Token Context Window** with 1,500 requests/day free tier. Reads entire repositories, multi-file contexts, and extensive diffs without truncation or rate limits.
   * **🏗️ Deep Reasoning & System Architecture:** Tunable **Gemini 3.8 Flash High** (24,576 tokens Chain-of-Thought) and **OpenRouter Nemotron 550B MoE Free** (`nvidia/nemotron-3-ultra-550b-a55b:free`).
   * **🛡️ Credit Preservation Shield:** Conserves direct Nvidia NIM evaluation credits by defaulting heavy reasoning to free Gemini High CoT and OpenRouter 550B.
+* **⚡ Native Global CLI Entrypoints (`agx` & `agy-free`):**
+  * One-command universal installation on Linux, macOS, and Windows. Run `agx` from any directory in any shell.
 * **🎛️ Antigravity Interactive Reasoning Effort Selector (`← / →`):**
   * In the `/model` interactive picker, navigate with `↑ / ↓` and press `← / →` (Left / Right arrow keys) on supported models (e.g. Gemini 3.8 Flash) to dynamically cycle reasoning effort:
     `[Effort: ◀ LOW ▶]` ⟷ `[Effort: ◀ MEDIUM ▶]` ⟷ `[Effort: ◀ HIGH ▶]`.
+* **🛡️ Antigravity-Style Double Ctrl+C Exit Safety:**
+  * Single Ctrl+C displays a clean inline toolbar notice (`press ctrl+c again to exit`), resetting typed input without ugly prompt line duplication. Pressing Ctrl+C again within 3 seconds gracefully shuts down.
+* **🎙️ Neural Studio Voice Feedback (Edge TTS & Groq Whisper):**
+  * Dual-screen Telegram bridge transcribes voice notes in 0.3s via Groq Whisper and synthesizes studio-grade natural voice responses via Microsoft Edge Neural (`tr-TR-AhmetNeural` & `tr-TR-EmelNeural`) with 0 LLM token cost.
+* **✨ Centered Context Compaction Divider:**
+  * Terminal-wide `────────────────── Conversation compacted ──────────────────` visual divider matching Antigravity 2.0 aesthetics with detailed token reduction analytics (`/compact` or automatic at 8,000+ tokens).
 * **🤖 Dynamic Sub-Agent Delegation (`invoke_subagent`):**
   * Automatically matches sub-agent models to task characteristics:
     * **Large File / Codebase Audits:** Dispatches **Gemini 3.8 Flash** with 1M context to read massive file structures.
@@ -40,10 +49,7 @@
   * Full human-in-the-loop protection across three modes: `smart` (default), `auto` (YOLO), and `strict`.
 * **📡 Dual-Screen Concurrent Telegram Remote Bridge (`/remote`):**
   * Non-blocking daemon thread enabling simultaneous input from desktop terminal and mobile Telegram bot (`@your_agx_bot`).
-  * **🎙️ Voice Note Input (0 LLM Tokens):** 0.3-second transcription via Groq Whisper (`whisper-large-v3`).
   * Full live mirroring of thoughts, tool executions, and file diffs.
-* **🗜️ Intelligent Context Compaction (`/compact` & Auto-Compaction):**
-  * Compresses bloated conversation histories via Groq into structured summaries, recovering **85%–95% of context window capacity**.
 * **🔄 Self-Healing Autonomous Test Loop (`/test-loop`, `/tdd`):**
   * Executes test suites, intercepts stacktraces, passes logs to the agent, applies surgical fixes, and verifies resolution in an automated loop.
 
@@ -157,29 +163,35 @@ Configure your free API keys once via environment variables or directly inside t
 
 ```bash
 # Save keys directly to ~/.agx/keys.json
-python cli.py -p "/key groq gsk_..."
-python cli.py -p "/key gemini AQ.Ab8..."
-python cli.py -p "/key openrouter sk-or-v1-..."
-python cli.py -p "/key nvidia nvapi-..."
+agx -p "/key groq gsk_..."
+agx -p "/key gemini AQ.Ab8..."
+agx -p "/key openrouter sk-or-v1-..."
+agx -p "/key nvidia nvapi-..."
 ```
 
 ### 3. Launching AGX
 
 ```bash
-# Launch interactive REPL session
-python cli.py
+# Launch interactive REPL session anywhere
+agx
 
 # Launch targeting a specific workspace folder
-python cli.py -w /path/to/my/project
+agx -w /path/to/my/project
 
 # Fully autonomous mode (Auto-Approve / YOLO)
-python cli.py -y
+agx -y
 
 # One-shot command execution
-python cli.py -p "Audit router.py and write comprehensive tests"
+agx -p "Audit router.py and write comprehensive tests"
+
+# Resume previous conversation session
+agx -r
 
 # Start directly with Telegram Remote Bridge active
-python cli.py --remote
+agx --remote
+
+# Antigravity-Free alias
+agy-free
 ```
 
 ---
@@ -194,6 +206,7 @@ python cli.py --remote
 | `/model [id]` | `/mod`, `/mo` | Open interactive model selector (`↑/↓` select, `←/→` toggle effort) |
 | `/models` | `/mods` | List verified active coding models table with specs and speed metrics |
 | `/remote-control` | `/remote`, `/rc` | Start/stop Telegram Remote Bridge with concurrent dual-screen sync |
+| `/voice [mode]` | `/v`, `/tts` | Configure Edge Neural Voice (`ahmet`, `emel`, `auto`, `always`, `off`) |
 | `/approval [mode]`| `/yolo`, `/safe`| Switch approval tier: `auto` (autonomous), `smart` (safe), `strict` (ask all) |
 | `/tasks` | `/task`, `/ps` | List all active and recent background daemon tasks and PIDs |
 | `/kill <id>` | | Terminate a running background task by ID (`/kill 1` or `/kill task_001`) |
@@ -212,7 +225,7 @@ python cli.py --remote
 | `/resume [id]` | `/res` | Restore previous session state from JSONL storage |
 | `/history` | `/hi`, `/hist` | View interactive session message log table |
 | `/clear` | `/cls`, `/cl` | Clear console screen and initialize a clean conversation turn |
-| `/exit` | `/quit`, `/q` | Exit AGX session safely saving all state |
+| `/exit` | `/quit`, `/q` | Exit AGX session safely saving all state (double Ctrl+C protected) |
 
 ---
 
@@ -258,7 +271,7 @@ You can speak naturally to AGX using Telegram voice notes (in Turkish or English
   ```
 * **At startup from your terminal:**
   ```bash
-  python cli.py --remote    # Or: python cli.py -r
+  agx --remote    # Or: agx -r --remote
   ```
 * **Status Indicator:**
   When active, the bottom status bar renders a cyan `· [REMOTE ON]` badge.
@@ -276,6 +289,7 @@ You can control AGX directly from Telegram chat:
 |---|---|
 | `/status` | View system status, active model, workspace, and loaded memory |
 | `/model` | List all verified models or switch active model (`/model gemini high`, `/model 120b`) |
+| `/voice` | Configure Edge Neural Voice (`/voice ahmet`, `/voice emel`, `/voice always`, `/voice off`) |
 | `/thought` | Read full chain-of-thought / reasoning trace of the last turn |
 | `/git` | Execute workspace git operations (`/git status`, `/git diff`) |
 | `/usage` | Inspect live Groq, Gemini, OpenRouter, and Nvidia quotas |

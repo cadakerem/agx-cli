@@ -369,6 +369,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/models":
         print_models(agent.router.current_model)
     elif cmd == "/model":
+        effort = None
         if not arg:
             chosen = interactive_select(
                 title="Select Active AI Model",
@@ -380,13 +381,21 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 return False
 
             model_arg = resolve_model_argument(chosen["id"])
+            effort = chosen.get("selected_effort")
         else:
-            model_arg = resolve_model_argument(arg)
+            parts = arg.strip().split()
+            if len(parts) > 1 and parts[-1].lower() in ["low", "medium", "high"]:
+                effort = parts[-1].lower()
+                model_query = " ".join(parts[:-1])
+            else:
+                model_query = arg
+            model_arg = resolve_model_argument(model_query)
 
-        agent.router.set_model(model_arg)
+        agent.router.set_model(model_arg, effort=effort)
         agent.last_resolved_model = model_arg if model_arg != "auto" else None
         display_name = agent.get_model_display_name()
-        console.print(f"[bold green]✔ Active model set to:[/bold green] [bold cyan]{model_arg}[/bold cyan] [dim]({display_name})[/dim]\n")
+        effort_badge = f" [bold yellow][Effort: {effort.upper()}][/bold yellow]" if effort else ""
+        console.print(f"[bold green]✔ Active model set to:[/bold green] [bold cyan]{model_arg}[/bold cyan] [dim]({display_name})[/dim]{effort_badge}\n")
     elif cmd == "/skills":
         print_skills()
     elif cmd == "/rules":

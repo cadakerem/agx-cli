@@ -50,11 +50,10 @@ class TestMultiProviderArchitecture(unittest.TestCase):
 
     def test_available_models_completeness(self):
         """Ensure all available models have valid numbers, providers, and descriptions."""
-        self.assertGreaterEqual(len(AVAILABLE_MODELS), 11)
+        self.assertGreaterEqual(len(AVAILABLE_MODELS), 10)
         model_ids = [m["id"] for m in AVAILABLE_MODELS]
         self.assertIn("gemini/gemini-3.8-flash", model_ids)
-        self.assertIn("gemini/gemini-3.8-flash-high", model_ids)
-        self.assertIn("openrouter/deepseek/deepseek-r1:free", model_ids)
+        self.assertIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", model_ids)
         self.assertIn("github/gpt-4o", model_ids)
         self.assertIn("mistral/codestral-latest", model_ids)
         self.assertIn("ollama/qwen2.5-coder:7b", model_ids)
@@ -66,8 +65,13 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         active_ids = [m["id"] for m in active]
         self.assertIn("auto", active_ids)
         self.assertIn("gemini/gemini-3.8-flash", active_ids)
-        self.assertIn("gemini/gemini-3.8-flash-high", active_ids)
         self.assertIn("openai/gpt-oss-120b", active_ids)
+        # OpenRouter is now configured with active key
+        self.assertIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", active_ids)
+        # Gemini model supports interactive effort toggle
+        gemini_model = next(m for m in active if m["id"] == "gemini/gemini-3.8-flash")
+        self.assertTrue(gemini_model.get("supports_effort"))
+        self.assertEqual(gemini_model.get("efforts"), ["low", "medium", "high"])
         # Providers without active keys should be filtered out
         self.assertNotIn("github/gpt-4o", active_ids)
         self.assertNotIn("mistral/codestral-latest", active_ids)

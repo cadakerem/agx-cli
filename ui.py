@@ -157,34 +157,29 @@ AVAILABLE_MODELS = [
     {
         "num": "6",
         "id": "gemini/gemini-3.8-flash",
-        "name": "Google Gemini 3.8 Flash (Fast)",
+        "name": "Google Gemini 3.8 Flash",
         "provider": "GEMINI",
         "params": "Flash",
-        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context • Ultra-Fast"
+        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context Window",
+        "supports_effort": True,
+        "efforts": ["low", "medium", "high"],
+        "default_effort": "high"
     },
     {
         "num": "7",
-        "id": "gemini/gemini-3.8-flash-high",
-        "name": "Google Gemini 3.8 Flash (High Reasoning)",
-        "provider": "GEMINI",
-        "params": "Flash High",
-        "desc": "Google AI Studio Free Tier (1,500 RPD) • 1M Context • Deep Thinking / CoT"
-    },
-    {
-        "num": "7",
-        "id": "openrouter/deepseek/deepseek-r1:free",
-        "name": "OpenRouter DeepSeek R1 (:free)",
+        "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+        "name": "OpenRouter Nemotron 550B (:free)",
         "provider": "OPENROUTER",
-        "params": "671B MoE",
-        "desc": "Open-Source Reasoning Champion • Free Community Tier"
+        "params": "550B MoE",
+        "desc": "OpenRouter Free Community Tier • Heavy 550B Reasoning"
     },
     {
         "num": "8",
-        "id": "openrouter/qwen/qwen-2.5-coder-32b-instruct:free",
-        "name": "OpenRouter Qwen 2.5 Coder 32B (:free)",
+        "id": "openrouter/google/gemma-4-31b-it:free",
+        "name": "OpenRouter Gemma 4 31B (:free)",
         "provider": "OPENROUTER",
-        "params": "32B",
-        "desc": "Specialized Coding & Code Generation • Free Community Tier"
+        "params": "31B",
+        "desc": "Google Gemma 4 Free Tier on OpenRouter • Fast Instruction Model"
     },
     {
         "num": "9",
@@ -853,7 +848,15 @@ def interactive_select(
     selected = default_idx
     n = len(options)
 
-    console.print(f"\n[bold cyan]❯ {title}[/bold cyan] [dim](Use ↑/↓ to navigate, Enter to select, Esc to cancel)[/dim]\n")
+    # Initialize model reasoning efforts for options that support it
+    model_efforts: Dict[int, str] = {}
+    for i, opt in enumerate(options):
+        if opt.get("supports_effort") and opt.get("efforts"):
+            model_efforts[i] = opt.get("default_effort", opt["efforts"][0])
+
+    has_effort_model = any(opt.get("supports_effort") for opt in options)
+    nav_hint = "Use ↑/↓ to navigate, ←/→ to adjust reasoning effort, Enter to select, Esc to cancel" if has_effort_model else "Use ↑/↓ to navigate, Enter to select, Esc to cancel"
+    console.print(f"\n[bold cyan]❯ {title}[/bold cyan] [dim]({nav_hint})[/dim]\n")
 
     def format_line(idx: int) -> str:
         cols = shutil.get_terminal_size().columns
@@ -867,8 +870,19 @@ def interactive_select(
         badge_str = f" ({badge})" if badge else ""
         desc = str(opt.get("desc") or "")
 
+        effort_text = ""
+        effort_ansi = ""
+        if opt.get("supports_effort") and idx in model_efforts:
+            eff = model_efforts[idx].upper()
+            if is_cur:
+                effort_text = f" [Effort: ◀ {eff} ▶]"
+                effort_ansi = f" \033[1;33m[Effort: ◀ {eff} ▶]\033[0m"
+            else:
+                effort_text = f" [Effort: {eff}]"
+                effort_ansi = f" \033[33m[Effort: {eff}]\033[0m"
+
         prefix = "  ❯ " if is_cur else "    "
-        base_left = f"{prefix}{num_str}{label}{active_tag}{badge_str}"
+        base_left = f"{prefix}{num_str}{label}{active_tag}{badge_str}{effort_text}"
 
         # Strictly clamp the visible line length to prevent terminal auto-wrap
         max_line_len = max(20, cols - 3)
@@ -892,12 +906,16 @@ def interactive_select(
                 left_ansi += " \033[1;32m[ACTIVE]\033[0m"
             if badge:
                 left_ansi += f" \033[33m({badge})\033[0m"
+            if effort_ansi:
+                left_ansi += effort_ansi
         else:
             left_ansi = f"\033[37m{prefix}{num_str}{label}\033[0m"
             if is_active:
                 left_ansi += " \033[32m[ACTIVE]\033[0m"
             if badge:
                 left_ansi += f" \033[33m({badge})\033[0m"
+            if effort_ansi:
+                left_ansi += effort_ansi
 
         desc_ansi = f"\033[90m{desc_part}\033[0m" if desc_part else ""
         return f"{left_ansi}{desc_ansi}"
@@ -909,9 +927,14 @@ def interactive_select(
             sys.stdout.write("\r\033[2K\n")
         sys.stdout.write(f"\033[{n}A")
         if selected_idx is not None and 0 <= selected_idx < n:
-            chosen = options[selected_idx]
+            chosen = dict(options[selected_idx])
             chosen_label = chosen.get("label") or chosen.get("name") or chosen.get("id")
-            sys.stdout.write(f"\r\033[2K\033[1;32m  ✔ {chosen_label}\033[0m\n\n")
+            if chosen.get("supports_effort") and selected_idx in model_efforts:
+                eff = model_efforts[selected_idx]
+                chosen["selected_effort"] = eff
+                sys.stdout.write(f"\r\033[2K\033[1;32m  ✔ {chosen_label} \033[1;33m[Effort: {eff.upper()}]\033[0m\n\n")
+            else:
+                sys.stdout.write(f"\r\033[2K\033[1;32m  ✔ {chosen_label}\033[0m\n\n")
             sys.stdout.flush()
             return chosen
         else:
@@ -934,6 +957,20 @@ def interactive_select(
                 selected = (selected - 1) % n
             elif key == "down":
                 selected = (selected + 1) % n
+            elif key == "left":
+                cur_opt = options[selected]
+                if cur_opt.get("supports_effort") and cur_opt.get("efforts"):
+                    effs = cur_opt["efforts"]
+                    cur_eff = model_efforts.get(selected, effs[0])
+                    pos = effs.index(cur_eff) if cur_eff in effs else 0
+                    model_efforts[selected] = effs[(pos - 1) % len(effs)]
+            elif key == "right":
+                cur_opt = options[selected]
+                if cur_opt.get("supports_effort") and cur_opt.get("efforts"):
+                    effs = cur_opt["efforts"]
+                    cur_eff = model_efforts.get(selected, effs[0])
+                    pos = effs.index(cur_eff) if cur_eff in effs else 0
+                    model_efforts[selected] = effs[(pos + 1) % len(effs)]
             elif key == "home":
                 selected = 0
             elif key == "end":

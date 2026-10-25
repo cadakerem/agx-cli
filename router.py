@@ -67,11 +67,18 @@ class LLMRouter:
             if api_key and not api_key.startswith("buraya_"):
                 try:
                     timeout = 65.0 if provider_name == "gemini" else 40.0
+                    default_headers = None
+                    if provider_name == "openrouter":
+                        default_headers = {
+                            "HTTP-Referer": "https://github.com/cadakerem/Sandbox",
+                            "X-Title": "AGX Coding Assistant"
+                        }
                     self.clients[provider_name] = OpenAI(
                         base_url=base_url,
                         api_key=api_key,
                         timeout=timeout,
-                        max_retries=1
+                        max_retries=1,
+                        default_headers=default_headers
                     )
                     logger.info(f"Initialized client for provider: {provider_name}")
                 except Exception as e:
@@ -96,8 +103,10 @@ class LLMRouter:
             return "nvidia"
         return "groq"
 
-    def set_model(self, model_id: str) -> bool:
+    def set_model(self, model_id: str, effort: Optional[str] = None) -> bool:
         self.current_model = model_id
+        if effort:
+            self.current_effort = effort
         return True
 
     def stream_completion(
@@ -181,8 +190,9 @@ class LLMRouter:
                     "max_tokens": 4096,
                     "stream": True
                 }
-                if provider == "gemini" and "high" in model_id.lower():
-                    kwargs["reasoning_effort"] = "high"
+                if provider == "gemini":
+                    effort = self.current_effort or ("high" if "high" in model_id.lower() else "low")
+                    kwargs["reasoning_effort"] = effort
                 if tools:
                     kwargs["tools"] = tools
                     kwargs["tool_choice"] = "auto"

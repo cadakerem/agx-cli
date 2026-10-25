@@ -279,7 +279,7 @@ class UsageTracker:
         if keys.get("OPENROUTER_API_KEY"):
             if body:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
-            body.append("🌐 [bold cyan]OPENROUTER CLOUD (:free models)[/bold cyan] [dim](deepseek-r1:free, qwen-2.5-coder:free)[/dim]\n")
+            body.append("🌐 [bold cyan]OPENROUTER CLOUD (:free models)[/bold cyan] [dim](nemotron-550b:free, gemma-4-31b:free)[/dim]\n")
 
             body.extend(self._format_quota_block(
                 "Daily Free Tier Quota Remaining",

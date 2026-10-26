@@ -57,7 +57,11 @@ def tool_edit_file(path: str, target: str, replacement: str) -> str:
 def get_shell_command(command: str) -> list:
     """Returns the platform-appropriate shell command invocation list."""
     if platform.system() == "Windows":
-        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+        cmd = command.strip()
+        # If command starts with quotes (executable path with spaces), PowerShell requires '& ' to invoke
+        if cmd.startswith(('"', "'")) and not cmd.startswith(('&', '.')):
+            cmd = f"& {cmd}"
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd]
     else:
         shell = os.environ.get("SHELL", "/bin/bash")
         return [shell, "-c", command]

@@ -7,14 +7,21 @@ Verifies that maximizing and restoring terminal size (resizing width) never caus
 """
 
 import os
-import pty
-import fcntl
-import termios
-import struct
 import time
 import re
 import subprocess
+import sys
 import unittest
+from pathlib import Path
+
+try:
+    import pty
+    import fcntl
+    import termios
+    import struct
+    HAS_PTY = True
+except ImportError:
+    HAS_PTY = False
 
 from prompt_toolkit.layout.containers import Window
 from ui import create_prompt_session
@@ -47,6 +54,7 @@ class TestResizeLayout(unittest.TestCase):
         self.assertIsNotNone(buf_win, "DEFAULT_BUFFER window must be found in layout hierarchy")
         self.assertTrue(buf_win.dont_extend_height(), "dont_extend_height filter must evaluate to True")
 
+    @unittest.skipUnless(HAS_PTY and sys.platform != "win32", "PTY and termios tests are Unix/Linux only")
     def test_pty_terminal_resize_cycles_stability(self):
         """Simulate real PTY window resizing (maximize 160x50 -> restore 80x24) and verify clean single-line prompt."""
         master, slave = pty.openpty()
@@ -60,7 +68,7 @@ class TestResizeLayout(unittest.TestCase):
 
         code = (
             "import sys, shutil\n"
-            "sys.path.insert(0, '~/Documents/GitHub/sandbox/agx')\n"
+            "sys.path.insert(0, r'" + str(Path(__file__).resolve().parent) + "')\n"
             "from agent import Agent\n"
             "from cli import make_toolbar\n"
             "from ui import create_prompt_session, HTML, console\n"
@@ -76,7 +84,7 @@ class TestResizeLayout(unittest.TestCase):
         )
 
         proc = subprocess.Popen(
-            ["python3", "-c", code],
+            [sys.executable, "-c", code],
             stdin=slave, stdout=slave, stderr=slave,
             close_fds=True
         )

@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # AGX — Universal Installer for Windows PowerShell
 # Installs AGX dependencies and registers global 'agx' and 'agy-free' CLI binaries.
 # ==============================================================================
@@ -13,8 +13,12 @@ Write-Host ""
 
 # 1. Resolve AGX Directory
 $AgxDir = $PSScriptRoot
-if (-not $AgxDir) {
-    $AgxDir = (Get-Location).Path
+if (-not $AgxDir -or -not (Test-Path (Join-Path $AgxDir "cli.py"))) {
+    if (Test-Path (Join-Path (Get-Location).Path "cli.py")) {
+        $AgxDir = (Get-Location).Path
+    } elseif (Test-Path (Join-Path (Get-Location).Path "agx\cli.py")) {
+        $AgxDir = Join-Path (Get-Location).Path "agx"
+    }
 }
 
 # 2. Detect Python 3.10+
@@ -70,6 +74,7 @@ Write-Host "✔ Registered executable commands:" -ForegroundColor Green
 Write-Host "   • $AgxCmd"
 Write-Host "   • $AgxPs1"
 Write-Host "   • $AgyFreeCmd"
+Write-Host "   • $AgyFreePs1"
 
 # 5. Check PATH Environment Variable
 $UserPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)

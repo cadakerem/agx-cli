@@ -221,9 +221,23 @@ class LLMRouter:
             if on_route_selected:
                 on_route_selected(primary_model, f"Manual Pin ({primary_model})")
             candidate_models = [primary_model]
-            for m in VERIFIED_CODING_MODELS:
-                if m["id"] not in candidate_models:
-                    candidate_models.append(m["id"])
+
+            # Credit Protection for Manual Pin:
+            # If the user pinned a non-Nvidia model, NEVER silently fall back to paid Nvidia NIM evaluation credits!
+            primary_provider = self.get_provider_for_model(primary_model)
+            if primary_provider != "nvidia":
+                free_fallbacks = [
+                    "openai/gpt-oss-120b",
+                    "qwen/qwen3.8-27b",
+                    "gemini/gemini-3.8-flash"
+                ]
+                for fb in free_fallbacks:
+                    if fb not in candidate_models:
+                        candidate_models.append(fb)
+            else:
+                for m in VERIFIED_CODING_MODELS:
+                    if m["id"] not in candidate_models:
+                        candidate_models.append(m["id"])
 
         last_error = None
         for model_id in candidate_models:
@@ -232,6 +246,9 @@ class LLMRouter:
             if not client:
                 logger.warning(f"No active API key or client for provider '{provider}'. Skipping '{model_id}'.")
                 continue
+
+            if model_id != primary_model and on_route_selected:
+                on_route_selected(model_id, f"Fallback from {primary_model}")
 
             logger.info(f"Attempting inference with: {model_id} via {provider}")
             try:

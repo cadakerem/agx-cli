@@ -84,6 +84,22 @@ class TestUsageQuotaBars(unittest.TestCase):
             max(0, init_credits - 1)
         )
 
+    def test_render_usage_panel_dynamic_openrouter(self):
+        """Verify that OpenRouter models compute dynamic quota based on tracked requests."""
+        buf = io.StringIO()
+        test_console = Console(file=buf, legacy_windows=False, force_terminal=True, width=100)
+
+        self.tracker.data.setdefault("providers", {})["openrouter"] = {"requests": 1, "tokens": 500}
+
+        with patch("usage.console", test_console), \
+             patch("usage.get_configured_keys", return_value={"OPENROUTER_API_KEY": "sk-or-v1-test"}):
+            self.tracker.render_usage_panel()
+
+        output = strip_ansi(buf.getvalue())
+        self.assertIn("OPENROUTER CLOUD", output)
+        self.assertIn("Daily Free Tier Quota Remaining", output)
+        self.assertIn("199 / 200 requests remaining", output)
+
     def test_groq_headers_update(self):
         """Test rate limit header parsing updates live capacity metrics."""
         headers = {

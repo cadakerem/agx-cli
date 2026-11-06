@@ -17,6 +17,17 @@ if hasattr(sys.stdout, 'reconfigure'):
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
 
+if sys.platform == "win32":
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_ulong()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        pass
+
 def get_configured_keys() -> Dict[str, Any]:
     try:
         import config
@@ -25,7 +36,7 @@ def get_configured_keys() -> Dict[str, Any]:
         return {}
 
 USAGE_FILE = Path.home() / ".agx" / "usage.json"
-console = Console(legacy_windows=False)
+console = Console()
 
 class UsageTracker:
     def __init__(self):
@@ -50,7 +61,9 @@ class UsageTracker:
             "total_tokens": 0,
             "providers": {
                 "nvidia": {"requests": 0, "tokens": 0},
-                "groq": {"requests": 0, "tokens": 0}
+                "groq": {"requests": 0, "tokens": 0},
+                "gemini": {"requests": 0, "tokens": 0},
+                "openrouter": {"requests": 0, "tokens": 0}
             },
             "nvidia_credits": {
                 "initial_credits": 1000,
@@ -281,10 +294,18 @@ class UsageTracker:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
             body.append("🌐 [bold cyan]OPENROUTER CLOUD (:free models)[/bold cyan] [dim](nemotron-550b:free, gemma-4-31b:free)[/dim]\n")
 
+            or_stats = self.data.get("providers", {}).get("openrouter", {})
+            or_used = or_stats.get("requests", 0)
+            or_limit = 200
+            or_rem = max(0, or_limit - or_used)
+            or_pct = (or_rem / or_limit * 100.0) if or_limit > 0 else 100.0
+
+            or_refresh = f"Refreshes in 24h • {or_rem:,} / {or_limit:,} requests remaining" if or_rem < or_limit else f"Refreshes in 24h • {or_limit:,} Requests / day • Quota available"
+
             body.extend(self._format_quota_block(
                 "Daily Free Tier Quota Remaining",
-                100.0,
-                "Refreshes in 24h • 200 Requests / day • Quota available",
+                or_pct,
+                or_refresh,
                 bar_len
             ))
             body.append("")

@@ -236,11 +236,15 @@ class Agent:
             active_id = getattr(self, "last_resolved_model", None) or "openai/gpt-oss-120b"
             resolved_label = self.format_model_label(active_id, is_auto=True)
             return f"auto ({resolved_label})"
+        active_id = getattr(self, "last_resolved_model", None)
+        if active_id and active_id != model_id:
+            orig = self.format_model_label(model_id, is_auto=False)
+            fallback = self.format_model_label(active_id, is_auto=False)
+            return f"{orig} -> {fallback}"
         return self.format_model_label(model_id, is_auto=False)
 
     def get_quota_display(self) -> str:
         model_id = self.router.current_model
-        provider = self.router.get_provider_for_model(model_id) if model_id != "auto" else "auto"
 
         nvc = TRACKER.data.get("nvidia_credits", {})
         rem_cred = nvc.get("remaining_credits", 1000)
@@ -255,7 +259,11 @@ class Agent:
 
         if model_id == "auto":
             return f"{rem_groq} groq · {rem_gemini} gemini"
-        elif provider == "groq":
+
+        active_id = getattr(self, "last_resolved_model", None) or model_id
+        provider = self.router.get_provider_for_model(active_id)
+
+        if provider == "groq":
             return f"{rem_groq} req"
         elif provider == "nvidia":
             return f"{rem_cred} cred"
@@ -268,7 +276,7 @@ class Agent:
         elif provider == "ollama":
             return "offline"
         else:
-            return f"{rem_groq} req"
+            return "available"
 
     def build_system_prompt(self, force_refresh: bool = False) -> str:
         if self._system_prompt_cache and not force_refresh:

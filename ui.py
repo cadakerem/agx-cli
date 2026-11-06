@@ -31,13 +31,24 @@ from symlinks import load_skills, get_system_rules
 from usage import TRACKER
 from pacer import MarkdownStreamer
 
-# Ensure UTF-8 on Windows Console
+# Ensure UTF-8 on Windows Console and enable Virtual Terminal Processing
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
 
-console = Console(color_system="auto", legacy_windows=False)
+if sys.platform == "win32":
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_ulong()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+        pass
+
+console = Console(color_system="auto")
 
 SLASH_COMMAND_DEFS = {
     "/help": "Show commands and help table",
@@ -1056,8 +1067,8 @@ class UIStreamHandler:
         self.streamer = MarkdownStreamer(console)
 
     def on_route_selected(self, model_id: str, reason: str):
-        # Model is shown on the bottom status toolbar; keep terminal stream clean
-        pass
+        if "fallback" in reason.lower():
+            console.print(f"[bold yellow]⚠️ Primary model failed. Falling back to:[/bold yellow] [bold cyan]{model_id}[/bold cyan] [dim]({reason})[/dim]")
 
     def on_attached_files(self, files: List[str]):
         file_list = ", ".join(files)
@@ -1068,7 +1079,7 @@ class UIStreamHandler:
         self.thought_start_time = time.time()
         self.thinking_stop_event.clear()
         
-        # Initial transient thinking indicator with live ticker
+        # Initial transient thinking indicator with live ticker (single-line, non-disruptive)
         self.thinking_live = Live(
             Text.from_markup("[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim](0.0s)[/dim]"),
             console=console,
@@ -1079,7 +1090,7 @@ class UIStreamHandler:
 
         def ticker():
             while not self.thinking_stop_event.is_set():
-                if self.thought_start_time and not self.reasoning_buffer:
+                if self.thought_start_time:
                     elapsed = time.time() - self.thought_start_time
                     if self.thinking_live:
                         try:
@@ -1118,27 +1129,13 @@ class UIStreamHandler:
         self.last_thought_text += clean_chunk
 
         if self.verbose_thought:
+            if self.thinking_live is not None:
+                try:
+                    self.thinking_live.stop()
+                except Exception:
+                    pass
+                self.thinking_live = None
             console.print(f"[dim italic #8be9fd]{clean_chunk}[/dim italic #8be9fd]", end="")
-        else:
-            panel = Panel(
-                Text(self.reasoning_buffer, style="dim white"),
-                title="[dim cyan]Thinking[/dim cyan]",
-                title_align="left",
-                border_style="dim cyan",
-                box=ROUNDED
-            )
-
-            if self.thinking_live is None:
-                self.thinking_live = Live(
-                    panel,
-                    console=console,
-                    transient=True,
-                    refresh_per_second=12,
-                    vertical_overflow="crop"
-                )
-                self.thinking_live.start()
-            else:
-                self.thinking_live.update(panel)
 
     def on_content(self, chunk: str):
         # The thinking panel MUST vanish the moment real content starts streaming

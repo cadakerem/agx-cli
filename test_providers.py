@@ -107,6 +107,50 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         self.assertIn("groq", agent.get_quota_display())
         self.assertIn("gemini", agent.get_quota_display())
 
+        # 5. Manual fallback indication
+        agent.router.set_model("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        agent.last_resolved_model = "openai/gpt-oss-120b"
+        self.assertEqual(
+            agent.get_model_display_name(),
+            "OpenRouter (nemotron-550b:free) -> Groq (gpt-oss-120b)"
+        )
+        self.assertIn("req", agent.get_quota_display())
+
+    def test_manual_pin_protects_nvidia_credits_on_fallback(self):
+        """Ensure manual pin of free/non-Nvidia model never falls back to paid Nvidia NIM."""
+        from unittest.mock import MagicMock
+        router = LLMRouter(current_model="openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        
+        # Setup mock clients: OpenRouter fails with 429, Groq succeeds
+        mock_openrouter = MagicMock()
+        mock_openrouter.chat.completions.with_raw_response.create.side_effect = Exception("429 Rate limited")
+        router.clients["openrouter"] = mock_openrouter
+
+        mock_groq = MagicMock()
+        mock_chunk = MagicMock()
+        mock_chunk.choices = [MagicMock()]
+        mock_chunk.choices[0].delta.content = "Fallback success"
+        mock_chunk.choices[0].delta.reasoning_content = None
+        mock_chunk.choices[0].delta.tool_calls = None
+        mock_raw = MagicMock()
+        mock_raw.headers = {}
+        mock_raw.parse.return_value = [mock_chunk]
+        mock_groq.chat.completions.with_raw_response.create.return_value = mock_raw
+        router.clients["groq"] = mock_groq
+
+        # If Nvidia client was called, fail the test
+        mock_nvidia = MagicMock()
+        router.clients["nvidia"] = mock_nvidia
+
+        content, _, _, resolved_id = router.stream_completion(
+            messages=[{"role": "user", "content": "Hello"}]
+        )
+
+        self.assertEqual(content, "Fallback success")
+        self.assertEqual(resolved_id, "openai/gpt-oss-120b")
+        # Ensure Nvidia was never invoked
+        mock_nvidia.chat.completions.with_raw_response.create.assert_not_called()
+
     def test_resolve_model_argument_no_hijacking(self):
         """Ensure OpenRouter models with 550b/nemotron in name are never hijacked to Nvidia NIM."""
         from cli import resolve_model_argument

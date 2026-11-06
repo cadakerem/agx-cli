@@ -55,6 +55,9 @@ SLASH_COMMAND_DEFS = {
     "/tasks": "List and inspect running daemon and background processes (/tasks, /task)",
     "/kill": "Terminate a running background process by task ID (/kill <task_id>)",
     "/approval": "Configure approval mode (/approval auto|smart|strict, /yolo, /safe)",
+    "/queue": "View queued prompts waiting to execute (/queue, /q)",
+    "/clear-queue": "Clear all pending prompts from the queue (/clear-queue, /cq)",
+    "/github": "Interact with GitHub issues and PRs (/github list|prs|view)",
     "/git": "Execute Git commands directly in workspace (/git status, diff, commit, log)",
     "/remote-control": "Start on-demand Telegram Remote Control bridge (/remote)",
     "/skills": "List all symlinked Obsidian agent skills",
@@ -77,7 +80,9 @@ SLASH_ALIASES = {
     "/mod": "/model",
     "/mods": "/models",
     "/th": "/thought",
-    "/thought": "/thought",
+    "/q": "/queue",
+    "/cq": "/clear-queue",
+    "/gh": "/github",
     "/loop": "/test-loop",
     "/tdd": "/test-loop",
     "/usa": "/usage",
@@ -405,6 +410,9 @@ def print_help():
     table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
     table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
     table.add_row("/export [pr]", "/exp", "Export session to Markdown report or PR template")
+    table.add_row("/queue", "/q", "View pending background prompt queue")
+    table.add_row("/clear-queue", "/cq", "Clear all queued prompts")
+    table.add_row("/github [cmd]", "/gh", "Interact with GitHub issues & PRs (/gh list, prs, view)")
     table.add_row("/git [cmd]", "/g", "Direct Git integration (/git status, diff, commit, log)")
     table.add_row("/remote-control", "/remote, /rc", "Start on-demand Telegram Remote Control bridge")
     table.add_row("/skills", "/sk", "List all symlinked Obsidian agent skills")
@@ -413,7 +421,7 @@ def print_help():
     table.add_row("/resume [id]", "/res", "Resume previous session (or start with agx --resume)")
     table.add_row("/history", "/hi", "View recent exchanges in current session")
     table.add_row("/clear", "/cls", "Clear terminal screen and start fresh session")
-    table.add_row("/exit, /quit", "/q, /ex", "Exit AGX session")
+    table.add_row("/exit, /quit", "/ex", "Exit AGX session")
     console.print(table)
 
 def print_sessions(agent):

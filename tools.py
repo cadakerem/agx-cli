@@ -1,6 +1,7 @@
 import os
 import subprocess
 import platform
+import shutil
 from pathlib import Path
 from typing import Optional, Callable, Any
 
@@ -349,6 +350,35 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30) -> s
     except Exception as e:
         return f"Error: Invalid regex pattern '{pattern}': {e}"
 
+    # Fast ripgrep acceleration if available
+    rg_bin = shutil.which("rg")
+    if rg_bin and p.is_dir():
+        try:
+            cmd = [
+                rg_bin,
+                "--line-number",
+                "--max-count", str(max_matches),
+                "--max-filesize", "1500K",
+                "--glob", "!{.git,node_modules,__pycache__,.venv,venv,.agx,.gemini,dist,build}/*",
+                "-i",
+                pattern,
+                str(p)
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            if res.returncode in [0, 1] and res.stdout.strip():
+                lines = res.stdout.strip().splitlines()[:max_matches]
+                out = [f"Found {len(lines)} match(es) for pattern '{pattern}' (ripgrep accelerated):"]
+                for l in lines:
+                    try:
+                        if str(p) in l:
+                            l = l.replace(str(p) + os.sep, "")
+                    except Exception:
+                        pass
+                    out.append(f"- {l}")
+                return "\n".join(out)
+        except Exception:
+            pass
+
     ignored_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".agx", ".gemini", "dist", "build", ".next", ".cache"}
     matches = []
     files_scanned = 0
@@ -388,6 +418,118 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30) -> s
     if len(matches) >= max_matches:
         res.append(f"... (truncated at {max_matches} matches)")
     return "\n".join(res)
+
+def tool_github(action: str, **kwargs) -> str:
+    """
+    Interact with GitHub issues, pull requests, and repositories via the gh CLI.
+    Actions supported:
+      - 'create_issue': title (required), body (required), label (optional)
+      - 'list_issues': limit (default 10), state ('open'|'closed'|'all')
+      - 'view_issue': issue_id (required, e.g. '70' or '1')
+      - 'create_pr': title (required), body (required), draft (optional bool)
+      - 'list_prs': limit (default 5), state ('open'|'closed'|'all')
+    """
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return "Error: GitHub CLI ('gh') is not installed or not in system PATH."
+
+    action = (action or "").lower().strip()
+    try:
+        if action == "create_issue":
+            title = str(kwargs.get("title", "")).strip()
+            body = str(kwargs.get("body", "")).strip()
+            label = kwargs.get("label", "")
+            if not title or not body:
+                return "Error: Both 'title' and 'body' are required to create a GitHub issue."
+            cmd = [gh_bin, "issue", "create", "--title", title, "--body", body]
+            if label:
+                if isinstance(label, list):
+                    for l in label:
+                        cmd.extend(["--label", str(l)])
+                else:
+                    cmd.extend(["--label", str(label)])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                return f"✔ GitHub issue created successfully:\n{res.stdout.strip()}"
+            return f"Error creating GitHub issue (exit {res.returncode}):\n{res.stderr.strip() or res.stdout.strip()}"
+
+        elif action == "list_issues":
+            limit = str(kwargs.get("limit", 10))
+            state = str(kwargs.get("state", "open"))
+            cmd = [gh_bin, "issue", "list", "--limit", limit, "--state", state]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                return f"### GitHub Issues ({state}):\n```\n{res.stdout.strip() or 'No issues found.'}\n```"
+            return f"Error listing issues: {res.stderr.strip()}"
+
+        elif action == "view_issue":
+            issue_id = str(kwargs.get("issue_id") or kwargs.get("number") or "").strip()
+            if not issue_id:
+                return "Error: 'issue_id' is required (e.g. '70')."
+            cmd = [gh_bin, "issue", "view", issue_id]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                return res.stdout.strip()
+            return f"Error viewing issue #{issue_id}: {res.stderr.strip()}"
+
+        elif action == "create_pr":
+            title = str(kwargs.get("title", "")).strip()
+            body = str(kwargs.get("body", "")).strip()
+            draft = bool(kwargs.get("draft", False))
+            if not title:
+                return "Error: 'title' is required to create a pull request."
+            cmd = [gh_bin, "pr", "create", "--title", title, "--body", body or "Automated PR from AGX"]
+            if draft:
+                cmd.append("--draft")
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            if res.returncode == 0:
+                return f"✔ GitHub Pull Request created:\n{res.stdout.strip()}"
+            return f"Error creating PR: {res.stderr.strip() or res.stdout.strip()}"
+
+        elif action == "list_prs":
+            limit = str(kwargs.get("limit", 5))
+            state = str(kwargs.get("state", "open"))
+            cmd = [gh_bin, "pr", "list", "--limit", limit, "--state", state]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                return f"### GitHub Pull Requests ({state}):\n```\n{res.stdout.strip() or 'No PRs found.'}\n```"
+            return f"Error listing PRs: {res.stderr.strip()}"
+
+        else:
+            return f"Error: Unknown github action '{action}'. Supported: create_issue, list_issues, view_issue, create_pr, list_prs."
+    except Exception as e:
+        return f"Error executing github action '{action}': {e}"
+
+def tool_obsidian_write(title: str, content: str, mode: str = "append", folder: str = "AI-Hafıza") -> str:
+    """
+    Writes or appends memory, project documentation, or architecture decisions to Obsidian Vault.
+    Targets ~/ObsidianVault/{folder}/{title}.md. Preserves UTF-8 encoding and wikilinks.
+    mode: 'append' (default) or 'overwrite'
+    """
+    clean_title = title.strip()
+    if not clean_title.endswith(".md"):
+        clean_title += ".md"
+
+    vault_dir = Path.home() / "ObsidianVault" / folder
+    vault_dir.mkdir(parents=True, exist_ok=True)
+    target_file = vault_dir / clean_title
+
+    try:
+        if mode == "append" and target_file.exists():
+            existing = target_file.read_text(encoding="utf-8", errors="replace")
+            updated = existing.rstrip() + "\n\n" + content.strip() + "\n"
+            target_file.write_text(updated, encoding="utf-8")
+            action_desc = "Appended to"
+        else:
+            if not target_file.exists() and not content.strip().startswith("#"):
+                doc_title = clean_title[:-3].replace("-", " ").title()
+                content = f"# {doc_title}\n\n" + content.strip() + "\n"
+            target_file.write_text(content, encoding="utf-8")
+            action_desc = "Created / Updated"
+
+        return f"✔ {action_desc} Obsidian note: {target_file} ({target_file.stat().st_size} bytes)"
+    except Exception as e:
+        return f"Error writing to Obsidian vault: {e}"
 
 # Read-only schemas permitted for Sub-Agents (No write/edit or sub-agent nesting)
 SUBAGENT_SCHEMAS = [
@@ -666,6 +808,43 @@ TOOL_SCHEMAS = [
                 "required": ["pattern"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "github",
+            "description": "Interact with GitHub issues and pull requests via GitHub CLI (create_issue, list_issues, view_issue, create_pr, list_prs).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["create_issue", "list_issues", "view_issue", "create_pr", "list_prs"], "description": "GitHub action to perform."},
+                    "title": {"type": "string", "description": "Title for issue or PR."},
+                    "body": {"type": "string", "description": "Body/description content."},
+                    "label": {"type": "string", "description": "Issue label (e.g. 'bug', 'enhancement')."},
+                    "issue_id": {"type": "string", "description": "Issue number to view (e.g. '70')."},
+                    "limit": {"type": "integer", "description": "Max number of items to return (default: 10)."},
+                    "state": {"type": "string", "enum": ["open", "closed", "all"], "description": "Filter by state."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "obsidian_write",
+            "description": "Record project summaries, notes, or architectural decisions directly into Obsidian Vault (~/ObsidianVault/AI-Hafıza).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Note title or filename (e.g. 'agx-antigravity-asistan.md')."},
+                    "content": {"type": "string", "description": "Markdown content to write or append."},
+                    "mode": {"type": "string", "enum": ["append", "overwrite"], "description": "Whether to append to existing note or overwrite (default: 'append')."},
+                    "folder": {"type": "string", "description": "Subfolder within ObsidianVault (default: 'AI-Hafıza')."}
+                },
+                "required": ["title", "content"]
+            }
+        }
     }
 ]
 
@@ -743,6 +922,15 @@ def execute_tool(
                 router=router,
                 workspace=workspace,
                 on_progress=on_progress
+            )
+        elif name == "github":
+            return tool_github(**arguments)
+        elif name == "obsidian_write":
+            return tool_obsidian_write(
+                title=arguments.get("title", ""),
+                content=arguments.get("content", ""),
+                mode=arguments.get("mode", "append"),
+                folder=arguments.get("folder", "AI-Hafıza")
             )
         else:
             return f"Error: Unknown tool '{name}'."

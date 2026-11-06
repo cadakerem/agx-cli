@@ -3,6 +3,7 @@ import os
 import time
 import shutil
 import argparse
+import threading
 
 # Ensure AGX base directory is always on python sys.path
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +11,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from prompt_toolkit.formatted_text import HTML
+from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 from rich.panel import Panel
 from rich.box import ROUNDED
@@ -75,6 +77,10 @@ def make_toolbar(agent: Agent):
             remote_tag = ' · <style fg="#00ffff"><b>[REMOTE ON]</b></style>' if is_remote_active else ""
             raw_remote = " · [REMOTE ON]" if is_remote_active else ""
 
+            queued_count = len(getattr(agent, "prompt_queue", []))
+            queue_tag = f' · <style fg="#f1fa8c"><b>[{queued_count} queued]</b></style>' if queued_count > 0 else ""
+            raw_queue = f" · [{queued_count} queued]" if queued_count > 0 else ""
+
             appr_mode = getattr(agent, "approval_mode", "smart")
             if appr_mode in ["auto", "yolo", "accept-all", "all"]:
                 appr_label = "Auto-Approve"
@@ -89,14 +95,14 @@ def make_toolbar(agent: Agent):
             if is_auto:
                 active_id = getattr(agent, "last_resolved_model", None) or "openai/gpt-oss-120b"
                 sub_label = agent.format_model_label(active_id, is_auto=True)
-                raw_text = f"{appr_label} · auto · {sub_label} · {quota_label}{raw_remote}"
+                raw_text = f"{appr_label} · auto · {sub_label} · {quota_label}{raw_remote}{raw_queue}"
                 mode_model_html = (
                     f'<style fg="#00d75f">auto</style>'
                     f'<style fg="#555555"> · </style>'
                     f'<style fg="#aaaaaa">{sub_label}</style>'
                 )
             else:
-                raw_text = f"{appr_label} · manual · {model_label} · {quota_label}{raw_remote}"
+                raw_text = f"{appr_label} · manual · {model_label} · {quota_label}{raw_remote}{raw_queue}"
                 mode_model_html = (
                     f'<style fg="#00d75f">manual</style>'
                     f'<style fg="#555555"> · </style>'
@@ -113,6 +119,7 @@ def make_toolbar(agent: Agent):
                 f'{mode_model_html}'
                 f'<style fg="#555555"> · </style>'
                 f'<style fg="#aaaaaa">{quota_label}</style>'
+                f'{queue_tag}'
                 f'{remote_tag}'
             )
         except Exception:
@@ -353,6 +360,34 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 if hasattr(agent.router, "clients"):
                     agent.router.clients.clear()
                     agent.router._init_clients()
+    elif cmd in ["/queue", "/q"]:
+        queued = agent.get_queued_prompts()
+        if not queued:
+            console.print("[dim]Prompt queue is currently empty.[/dim]\n")
+        else:
+            console.print(f"[bold cyan]📥 Prompt Queue ({len(queued)} pending):[/bold cyan]")
+            for idx, q_item in enumerate(queued, 1):
+                preview = q_item.strip().replace("\n", " ")
+                if len(preview) > 80:
+                    preview = preview[:77] + "..."
+                console.print(f"  [bold yellow][#{idx}][/bold yellow] [white]{preview}[/white]")
+            console.print("[dim]Use /clear-queue or /cq to clear pending prompts.[/dim]\n")
+    elif cmd in ["/clear-queue", "/cq"]:
+        cleared = agent.clear_queue()
+        console.print(f"[bold green]✔ Cleared {cleared} queued prompt(s).[/bold green]\n")
+    elif cmd.startswith("/github") or cmd.startswith("/gh"):
+        gh_arg = (arg or "").strip()
+        parts = gh_arg.split(maxsplit=1)
+        sub_cmd = parts[0].lower() if parts else "list"
+        from tools import tool_github
+        if sub_cmd in ["list", "issues"]:
+            console.print(tool_github("list_issues"))
+        elif sub_cmd in ["prs", "pulls"]:
+            console.print(tool_github("list_prs"))
+        elif sub_cmd in ["view", "issue"] and len(parts) > 1:
+            console.print(tool_github("view_issue", issue_id=parts[1].strip()))
+        else:
+            console.print("[yellow]Usage: /github [list | prs | view <id>][/yellow]\n")
     elif cmd in ["/tasks", "/task", "/ps"]:
         print_tasks_status()
     elif cmd == "/kill":
@@ -527,50 +562,29 @@ def run_interactive(agent: Agent):
     print_turn_divider()
 
     last_ctrl_c = 0.0
+    stop_worker = threading.Event()
 
-    while True:
-        try:
-            pre_fill = getattr(agent, "_interrupted_input", "")
-            if pre_fill:
-                agent._interrupted_input = ""
-
-            raw_input = session.prompt(prompt_msg, default=pre_fill)
-            if raw_input == "__EXIT__":
-                console.print("\n[dim]Session closed.[/dim]")
-                break
-            agent._last_ctrl_c = 0.0
-            last_ctrl_c = 0.0
-
-            # Check if prompt was interrupted by incoming Telegram turn
-            if raw_input == "__REMOTE_ACTIVE__":
-                if hasattr(agent, "turn_lock"):
-                    time.sleep(0.05)
-                    with agent.turn_lock:
-                        pass
+    def turn_worker_loop():
+        while not stop_worker.is_set():
+            if not getattr(agent, "prompt_queue", None):
+                time.sleep(0.04)
                 continue
 
-            user_input = raw_input.strip()
-            if not user_input:
+            current_prompt = agent.dequeue_prompt()
+            if not current_prompt:
                 continue
 
-            # Handle Slash Commands
-            if user_input.startswith("/"):
-                should_exit = handle_slash_command(user_input, agent)
-                if should_exit:
-                    break
-                print_turn_divider()
-                continue
-
-            # Run agent turn
+            agent.is_busy = True
             if hasattr(agent, "turn_lock"):
                 agent.turn_lock.acquire()
+
             handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
             try:
                 if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
-                    agent.remote_bridge.notify_terminal_start(user_input)
+                    agent.remote_bridge.notify_terminal_start(current_prompt)
 
                 answer, model_used, dur, tokens = agent.run_turn(
-                    user_input=user_input,
+                    user_input=current_prompt,
                     on_content=handler.on_content,
                     on_reasoning=handler.on_reasoning,
                     on_tool_start=handler.on_tool_start,
@@ -594,12 +608,70 @@ def run_interactive(agent: Agent):
             finally:
                 if hasattr(agent, "turn_lock"):
                     agent.turn_lock.release()
+                agent.is_busy = False
                 print_turn_divider()
 
+    worker_thread = threading.Thread(target=turn_worker_loop, daemon=True)
+    worker_thread.start()
+
+    while not stop_worker.is_set():
+        try:
+            pre_fill = getattr(agent, "_interrupted_input", "")
+            if pre_fill:
+                agent._interrupted_input = ""
+
+            with patch_stdout():
+                raw_input = session.prompt(prompt_msg, default=pre_fill)
+
+            if raw_input == "__EXIT__":
+                console.print("\n[dim]Session closed.[/dim]")
+                stop_worker.set()
+                break
+            agent._last_ctrl_c = 0.0
+            last_ctrl_c = 0.0
+
+            # Check if prompt was interrupted by incoming Telegram turn
+            if raw_input in ["__REMOTE_ACTIVE__", "__CONFIRM__"]:
+                if hasattr(agent, "turn_lock"):
+                    time.sleep(0.05)
+                    with agent.turn_lock:
+                        pass
+                continue
+
+            user_input = raw_input.strip()
+            if not user_input:
+                continue
+
+            # Handle Slash Commands
+            if user_input.startswith("/"):
+                should_exit = handle_slash_command(user_input, agent)
+                if should_exit:
+                    stop_worker.set()
+                    break
+                print_turn_divider()
+                continue
+
+            # If agent is busy, queue prompt with Antigravity-style notice
+            if agent.is_busy:
+                q_len = agent.queue_prompt(user_input)
+                console.print(f"[bold cyan]📥 [Queued #{q_len}][/bold cyan] [dim]{user_input}[/dim]")
+            else:
+                agent.queue_prompt(user_input)
+
         except KeyboardInterrupt:
+            # If agent is currently busy or items are queued, clear queue
+            if agent.is_busy or len(agent.prompt_queue) > 0:
+                cleared = agent.clear_queue()
+                if cleared > 0:
+                    console.print(f"\n[yellow][Cleared {cleared} queued prompt(s)][/yellow]")
+                else:
+                    console.print("\n[yellow][Interrupted][/yellow]")
+                continue
+
             now = time.time()
             if now - last_ctrl_c < 3.0:
                 console.print("\n[dim]Session closed.[/dim]")
+                stop_worker.set()
                 break
             else:
                 last_ctrl_c = now
@@ -607,6 +679,7 @@ def run_interactive(agent: Agent):
                 continue
         except EOFError:
             console.print("\n[dim]Session closed.[/dim]")
+            stop_worker.set()
             break
 
 def run_print_mode(agent: Agent, prompt: str):

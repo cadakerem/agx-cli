@@ -1,0 +1,154 @@
+"""
+test_prompt_queue.py - Comprehensive Unit Tests for Concurrent Prompt Queue, GitHub Tools, and Obsidian Write.
+"""
+
+import unittest
+from unittest.mock import patch, MagicMock
+from pathlib import Path
+import tempfile
+import shutil
+import os
+
+from agent import Agent
+from router import LLMRouter
+from cli import handle_slash_command, make_toolbar
+from tools import tool_github, tool_obsidian_write, tool_search_files, execute_tool, TOOL_SCHEMAS
+
+class TestPromptQueueAndNewTools(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.mock_router = MagicMock(spec=LLMRouter)
+        self.mock_router.current_model = "auto"
+        self.mock_router.get_provider_for_model.return_value = "groq"
+        self.agent = Agent(router=self.mock_router, workspace=self.test_dir, approval_mode="auto")
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_queue_and_dequeue_fifo(self):
+        self.assertEqual(len(self.agent.prompt_queue), 0)
+        q1 = self.agent.queue_prompt("First prompt")
+        self.assertEqual(q1, 1)
+        q2 = self.agent.queue_prompt("Second prompt")
+        self.assertEqual(q2, 2)
+        q3 = self.agent.queue_prompt("Third prompt")
+        self.assertEqual(q3, 3)
+
+        self.assertEqual(self.agent.get_queued_prompts(), ["First prompt", "Second prompt", "Third prompt"])
+
+        p1 = self.agent.dequeue_prompt()
+        self.assertEqual(p1, "First prompt")
+        p2 = self.agent.dequeue_prompt()
+        self.assertEqual(p2, "Second prompt")
+        p3 = self.agent.dequeue_prompt()
+        self.assertEqual(p3, "Third prompt")
+        self.assertIsNone(self.agent.dequeue_prompt())
+
+    def test_clear_queue(self):
+        self.agent.queue_prompt("P1")
+        self.agent.queue_prompt("P2")
+        self.assertEqual(len(self.agent.prompt_queue), 2)
+        cleared = self.agent.clear_queue()
+        self.assertEqual(cleared, 2)
+        self.assertEqual(len(self.agent.prompt_queue), 0)
+
+    def test_toolbar_queue_display(self):
+        toolbar_fn = make_toolbar(self.agent)
+        # Empty queue toolbar
+        rendered_empty = toolbar_fn()
+        self.assertNotIn("queued", str(rendered_empty))
+
+        # Toolbar with 2 queued prompts
+        self.agent.queue_prompt("Task 1")
+        self.agent.queue_prompt("Task 2")
+        rendered_queued = toolbar_fn()
+        self.assertIn("[2 queued]", str(rendered_queued))
+
+    def test_slash_command_queue_and_clear(self):
+        # Empty queue output
+        handled = handle_slash_command("/queue", self.agent)
+        self.assertFalse(handled)
+
+        # Queued prompts
+        self.agent.queue_prompt("Refactor agent.py")
+        self.agent.queue_prompt("Write unit tests")
+        self.assertEqual(len(self.agent.prompt_queue), 2)
+
+        # Test /clear-queue
+        handled_clear = handle_slash_command("/clear-queue", self.agent)
+        self.assertFalse(handled_clear)
+        self.assertEqual(len(self.agent.prompt_queue), 0)
+
+    def test_tool_obsidian_write_create_and_append(self):
+        fake_vault = Path(self.test_dir) / "ObsidianVault"
+        with patch("pathlib.Path.home", return_value=Path(self.test_dir)):
+            # 1. Create new note
+            res = tool_obsidian_write(
+                title="test-project-architecture.md",
+                content="## Mimari Kararlar\n- Groq LPU kullanıldı.",
+                mode="append",
+                folder="AI-Hafıza"
+            )
+            self.assertIn("Obsidian note:", res)
+            note_file = fake_vault / "AI-Hafıza" / "test-project-architecture.md"
+            self.assertTrue(note_file.exists())
+            content = note_file.read_text(encoding="utf-8")
+            self.assertIn("Mimari Kararlar", content)
+
+            # 2. Append to existing note
+            res_append = tool_obsidian_write(
+                title="test-project-architecture.md",
+                content="## Yeni Madde\n- Türkçe karakterler: ç, ğ, ı, ö, ş, ü",
+                mode="append",
+                folder="AI-Hafıza"
+            )
+            self.assertIn("Appended to", res_append)
+            appended_content = note_file.read_text(encoding="utf-8")
+            self.assertIn("Mimari Kararlar", appended_content)
+            self.assertIn("Türkçe karakterler: ç, ğ, ı, ö, ş, ü", appended_content)
+
+    def test_tool_github_integration(self):
+        # Test unknown action
+        bad_res = tool_github("unknown_action")
+        self.assertIn("Error: Unknown github action", bad_res)
+
+        # Mock gh CLI subprocess execution for create_issue and list_issues
+        with patch("shutil.which", return_value="gh"):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(returncode=0, stdout="https://github.com/org/repo/issues/100\n", stderr="")
+                res = tool_github("create_issue", title="Bug title", body="Bug description", label="bug")
+                self.assertIn("✔ GitHub issue created successfully:", res)
+                self.assertIn("issues/100", res)
+
+                mock_run.return_value = MagicMock(returncode=0, stdout="100  OPEN  Bug title  bug", stderr="")
+                res_list = tool_github("list_issues", limit=5)
+                self.assertIn("GitHub Issues", res_list)
+                self.assertIn("Bug title", res_list)
+
+    def test_tool_schemas_contain_github_and_obsidian(self):
+        names = [s["function"]["name"] for s in TOOL_SCHEMAS]
+        self.assertIn("github", names)
+        self.assertIn("obsidian_write", names)
+
+    def test_execute_tool_dispatches_github_and_obsidian(self):
+        with patch("tools.tool_github", return_value="MOCK_GITHUB_OK") as mock_gh:
+            res = execute_tool("github", {"action": "list_issues"}, router=self.mock_router)
+            self.assertEqual(res, "MOCK_GITHUB_OK")
+            mock_gh.assert_called_once_with(action="list_issues")
+
+        with patch("tools.tool_obsidian_write", return_value="MOCK_OBSIDIAN_OK") as mock_obs:
+            res = execute_tool("obsidian_write", {"title": "note.md", "content": "hello"}, router=self.mock_router)
+            self.assertEqual(res, "MOCK_OBSIDIAN_OK")
+            mock_obs.assert_called_once()
+
+    def test_search_files_ripgrep_acceleration_path(self):
+        # Create a sample file
+        sample_file = Path(self.test_dir) / "sample.py"
+        sample_file.write_text("def find_me_token():\n    return 42\n", encoding="utf-8")
+
+        res = tool_search_files(pattern="find_me_token", path=self.test_dir)
+        self.assertIn("find_me_token", res)
+        self.assertIn("sample.py", res)
+
+if __name__ == "__main__":
+    unittest.main()

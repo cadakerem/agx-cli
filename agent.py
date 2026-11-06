@@ -155,12 +155,36 @@ class Agent:
         self._system_prompt_cache: Optional[str] = None
         self.last_reasoning: str = ""
         self.turn_lock = threading.Lock()
+        import collections
+        self.prompt_queue = collections.deque()
+        self.is_busy: bool = False
         self.remote_bridge: Optional[Any] = None
         self.auto_compact: bool = True
         self.compact_threshold: int = 8000
         from config import reload_api_keys
         reload_api_keys(workspace=self.workspace)
         self.reset_session(session_id=session_id)
+
+    def queue_prompt(self, prompt: str) -> int:
+        """Adds a prompt to the background execution queue. Returns new queue size."""
+        self.prompt_queue.append(prompt)
+        return len(self.prompt_queue)
+
+    def dequeue_prompt(self) -> Optional[str]:
+        """Pops the next queued prompt, or returns None if empty."""
+        if self.prompt_queue:
+            return self.prompt_queue.popleft()
+        return None
+
+    def clear_queue(self) -> int:
+        """Clears all queued prompts. Returns number of cleared items."""
+        count = len(self.prompt_queue)
+        self.prompt_queue.clear()
+        return count
+
+    def get_queued_prompts(self) -> List[str]:
+        """Returns list of all queued prompt strings."""
+        return list(self.prompt_queue)
 
     def format_model_label(self, model_id: str, is_auto: bool = False) -> str:
         provider = self.router.get_provider_for_model(model_id)

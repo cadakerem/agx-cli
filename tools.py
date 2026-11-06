@@ -283,6 +283,15 @@ def tool_fetch_url(url: str, max_length: int = 4000) -> str:
     if not url.startswith("http://") and not url.startswith("https://"):
         return f"Error: Invalid URL scheme. URL must start with http:// or https://: {url}"
 
+    try:
+        parsed = urllib.parse.urlparse(url)
+        hostname = (parsed.hostname or "").lower()
+        blocked_hosts = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254", "metadata.google.internal"}
+        if hostname in blocked_hosts or hostname.startswith("127.") or hostname.startswith("10.") or hostname.startswith("192.168."):
+            return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
+    except Exception:
+        pass
+
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}

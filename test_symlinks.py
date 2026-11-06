@@ -1,0 +1,53 @@
+"""
+test_symlinks.py - Unit Tests for Rules and Skills loader integration.
+"""
+
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+import tempfile
+import shutil
+from symlinks import get_system_rules, load_skills, build_skills_summary
+
+class TestSymlinksAndSkills(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def test_get_system_rules_reads_file(self):
+        fake_rules = Path(self.test_dir) / "Rules.md"
+        fake_rules.write_text("# Core AI Working Rules\n1. Always test code.", encoding="utf-8")
+
+        with patch("symlinks.RULES_FILE", fake_rules):
+            content = get_system_rules()
+            self.assertIn("Core AI Working Rules", content)
+            self.assertIn("Always test code.", content)
+
+    def test_get_system_rules_missing_fallback(self):
+        fake_rules = Path(self.test_dir) / "NonExistentRules.md"
+        with patch("symlinks.RULES_FILE", fake_rules):
+            content = get_system_rules()
+            self.assertEqual(content, "No rules file found.")
+
+    def test_load_skills_and_summary(self):
+        skill_dir = Path(self.test_dir) / "test-skill"
+        skill_dir.mkdir(parents=True)
+        skill_md = skill_dir / "SKILL.md"
+        skill_md.write_text(
+            "---\nname: test-skill\ndescription: A sample skill for unit tests\n---\n# Instructions\nDo test stuff.",
+            encoding="utf-8"
+        )
+
+        with patch("symlinks.SKILLS_DIR", Path(self.test_dir)):
+            with patch("pathlib.Path.home", return_value=Path(self.test_dir)):
+                skills = load_skills()
+                self.assertTrue(any(s["name"] == "test-skill" for s in skills))
+
+                summary = build_skills_summary()
+                self.assertIn("Available skills:", summary)
+                self.assertIn("test-skill", summary)
+
+if __name__ == "__main__":
+    unittest.main()

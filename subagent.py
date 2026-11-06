@@ -115,8 +115,23 @@ def run_subagent(
                 elif name == "list_dir":
                     res = tool_list_dir(path=args.get("path", "."))
                 elif name == "run_command":
-                    # Restrict or run read-only command
-                    res = tool_run_command(command=args.get("command", ""))
+                    cmd = (args.get("command") or "").strip()
+                    # Enforce strict read-only command sandbox for sub-agents
+                    from safety import is_critical_action
+                    is_crit, risk, reason = is_critical_action("run_command", {"command": cmd}, workspace=workspace)
+                    
+                    # Pattern check for write/mutation commands
+                    import re
+                    is_mutation = bool(re.search(
+                        r"(>>?|[|]\s*(tee|out-file)|\b(rm|del|rmdir|rd|erase|Remove-Item|mv|move|Move-Item|ren|rename|Rename-Item|cp|copy|Copy-Item|Set-Content|Add-Content|New-Item|touch|mkdir|md|chmod|chown)\b|\bgit\s+(commit|push|reset|clean|checkout|restore|rebase|merge|branch\s+-[dD])\b)",
+                        cmd,
+                        re.IGNORECASE
+                    ))
+
+                    if is_crit or is_mutation:
+                        res = f"Error: Sub-agents are restricted to read-only/inspection tasks. Destructive or mutating command blocked: '{cmd}'"
+                    else:
+                        res = tool_run_command(command=cmd)
                 elif name == "search_web":
                     res = tool_search_web(query=args.get("query", ""), max_results=args.get("max_results", 5))
                 elif name == "fetch_url":

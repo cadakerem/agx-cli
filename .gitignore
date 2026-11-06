@@ -3,8 +3,27 @@ skills/
 rules/
 __pycache__/
 *.pyc
+*.pyo
 .agx/
 *.json
 *.env
 *.log
 *.token
+
+# Build & packaging artifacts
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Test & lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/

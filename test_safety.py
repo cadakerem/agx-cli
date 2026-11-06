@@ -65,6 +65,19 @@ class TestSafetyClassification(unittest.TestCase):
             self.assertTrue(is_crit)
             self.assertEqual(risk, "HIGH")
 
+    def test_outside_workspace_traversal_detection(self):
+        ws = os.path.abspath("./workspace_dir")
+        outside_path = os.path.abspath("./workspace_dir_evil/secret.txt")
+        is_crit, risk, reason = is_critical_action("write_file", {"path": outside_path, "content": "data"}, workspace=ws)
+        self.assertTrue(is_crit)
+        self.assertEqual(risk, "HIGH")
+        self.assertIn("outside workspace", reason)
+
+        is_crit_edit, risk_edit, reason_edit = is_critical_action("edit_file", {"path": outside_path, "target": "a", "replacement": "b"}, workspace=ws)
+        self.assertTrue(is_crit_edit)
+        self.assertEqual(risk_edit, "HIGH")
+        self.assertIn("outside workspace", reason_edit)
+
 class TestAgentSafetyInterception(unittest.TestCase):
     @patch.object(LLMRouter, "stream_completion")
     def test_critical_action_rejected_by_user(self, mock_stream):

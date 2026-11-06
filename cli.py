@@ -350,8 +350,9 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 masked = mask_key(key_val)
                 console.print(f"[bold green]✔ Saved API Key for [/bold green][bold cyan]{canonical}[/bold cyan]: [bold white]{masked}[/bold white]")
                 console.print(f"[dim]Persisted to: {path}[/dim]\n")
-                agent.router.client_groq = None
-                agent.router.client_nvidia = None
+                if hasattr(agent.router, "clients"):
+                    agent.router.clients.clear()
+                    agent.router._init_clients()
     elif cmd in ["/tasks", "/task", "/ps"]:
         print_tasks_status()
     elif cmd == "/kill":

@@ -302,6 +302,11 @@ def save_api_key(provider_or_key: str, value: str) -> Tuple[str, Path]:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     with open(KEYS_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+    try:
+        if hasattr(os, "chmod"):
+            os.chmod(KEYS_FILE, 0o600)
+    except Exception:
+        pass
 
     reload_api_keys()
     return canonical, KEYS_FILE

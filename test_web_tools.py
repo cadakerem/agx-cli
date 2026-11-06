@@ -79,6 +79,17 @@ class TestWebTools(unittest.TestCase):
         res = tool_fetch_url("ftp://example.com")
         self.assertIn("Error: Invalid URL scheme", res)
 
+    def test_ssrf_protection(self):
+        blocked_urls = [
+            "http://127.0.0.1:8080/admin",
+            "http://localhost/secret",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.1/router"
+        ]
+        for url in blocked_urls:
+            res = tool_fetch_url(url)
+            self.assertIn("blocked", res.lower())
+
     def test_schemas_contain_web_tools(self):
         tool_names = [t["function"]["name"] for t in TOOL_SCHEMAS]
         self.assertIn("search_web", tool_names)

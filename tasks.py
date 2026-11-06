@@ -72,6 +72,11 @@ class TaskInfo:
                         pass
         except Exception:
             pass
+        if self.log_handle and not getattr(self.log_handle, "closed", False):
+            try:
+                self.log_handle.close()
+            except Exception:
+                pass
 
     def to_dict(self) -> Dict[str, Any]:
         status = self.poll_status()
@@ -126,10 +131,6 @@ class TaskManager:
                 cwd=cwd,
                 creationflags=creation_flags
             )
-            try:
-                log_handle.close()
-            except Exception:
-                pass
         except Exception as e:
             log_handle.write(f"\n[Error launching process: {e}]\n")
             try:

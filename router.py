@@ -96,6 +96,7 @@ class RouterError(Exception):
 class LLMRouter:
     def __init__(self, current_model: str = "auto"):
         self.current_model = current_model
+        self.current_effort: Optional[str] = None
         self.clients: Dict[str, OpenAI] = {}
         self._init_clients()
 

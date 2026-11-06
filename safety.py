@@ -132,7 +132,9 @@ def is_critical_action(
             try:
                 p_resolved = p.resolve()
                 ws_resolved = Path(workspace).resolve()
-                if not str(p_resolved).startswith(str(ws_resolved)):
+                try:
+                    p_resolved.relative_to(ws_resolved)
+                except ValueError:
                     return True, "HIGH", f"Attempting to write file outside workspace: {p_resolved}"
             except Exception:
                 pass
@@ -161,6 +163,20 @@ def is_critical_action(
         raw_path = args.get("path", "").strip()
         if raw_path:
             p = Path(raw_path)
+            if not p.is_absolute():
+                p = Path(workspace) / p
+
+            # Check if editing outside workspace
+            try:
+                p_resolved = p.resolve()
+                ws_resolved = Path(workspace).resolve()
+                try:
+                    p_resolved.relative_to(ws_resolved)
+                except ValueError:
+                    return True, "HIGH", f"Attempting to edit file outside workspace: {p_resolved}"
+            except Exception:
+                pass
+
             file_name = p.name
             for glob_pat in CRITICAL_PATH_GLOBS:
                 if fnmatch.fnmatch(file_name.lower(), glob_pat.lower()):

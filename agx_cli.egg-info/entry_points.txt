@@ -1,3 +1,0 @@
-[console_scripts]
-agx = cli:main
-agy-free = cli:main

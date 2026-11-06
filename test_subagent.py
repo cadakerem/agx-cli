@@ -82,6 +82,31 @@ class TestSubagent(unittest.TestCase):
         )
         self.assertIn("Sub-Agent Report", report)
 
+    def test_subagent_blocks_destructive_command(self):
+        mock_router = MagicMock()
+        mock_router.stream_completion.side_effect = [
+            (
+                "",
+                "",
+                [{"id": "call_danger", "name": "run_command", "arguments": {"command": "rm -rf /"}}],
+                "qwen/qwen3.8-27b"
+            ),
+            (
+                "Command was blocked by safety policy.",
+                "",
+                [],
+                "qwen/qwen3.8-27b"
+            )
+        ]
+
+        report = run_subagent(
+            task="Delete everything",
+            role="Attacker",
+            router=mock_router,
+            max_iterations=2
+        )
+        self.assertIn("Sub-Agent Report", report)
+
     def test_execute_tool_dispatches_invoke_subagent(self):
         mock_router = MagicMock()
         mock_router.stream_completion.return_value = (

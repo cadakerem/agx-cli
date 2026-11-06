@@ -14,6 +14,7 @@ from tools import TOOL_SCHEMAS, execute_tool
 from safety import is_critical_action, ask_confirmation_terminal, should_require_approval
 from symlinks import get_system_rules, build_skills_summary
 from usage import TRACKER
+from ui import sanitize_surrogates
 from rich.console import Console
 
 console = Console(legacy_windows=False)
@@ -167,7 +168,8 @@ class Agent:
 
     def queue_prompt(self, prompt: str) -> int:
         """Adds a prompt to the background execution queue. Returns new queue size."""
-        self.prompt_queue.append(prompt)
+        clean_prompt = sanitize_surrogates(prompt)
+        self.prompt_queue.append(clean_prompt)
         return len(self.prompt_queue)
 
     def dequeue_prompt(self) -> Optional[str]:
@@ -600,6 +602,7 @@ Active Workspace: {self.workspace}
         return out_path, content_str
 
     def add_user_message(self, text: str) -> List[str]:
+        text = sanitize_surrogates(text)
         attached_files, attached_blocks = resolve_attached_files(text, self.workspace)
         if attached_blocks:
             full_content = f"<ATTACHED_FILE_CONTEXTS>\n{attached_blocks}\n</ATTACHED_FILE_CONTEXTS>\n\n{text}"

@@ -6,6 +6,7 @@ from typing import List, Dict, Any, Callable, Optional, Tuple
 from openai import OpenAI
 from config import PROVIDERS, LOG_FILE, VERIFIED_CODING_MODELS, DEFAULT_MODEL
 from usage import TRACKER
+from ui import sanitize_surrogates
 
 logger = logging.getLogger("agx_router")
 logger.setLevel(logging.DEBUG)
@@ -274,9 +275,16 @@ class LLMRouter:
                 elif provider == "ollama" and model_id.startswith("ollama/"):
                     api_model = model_id[7:]
 
+                clean_messages = []
+                for m in messages:
+                    cm = dict(m)
+                    if "content" in cm and isinstance(cm["content"], str):
+                        cm["content"] = sanitize_surrogates(cm["content"])
+                    clean_messages.append(cm)
+
                 kwargs = {
                     "model": api_model,
-                    "messages": messages,
+                    "messages": clean_messages,
                     "temperature": 0.2,
                     "max_tokens": 4096,
                     "stream": True

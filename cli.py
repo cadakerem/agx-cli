@@ -44,8 +44,12 @@ from ui import (
     AVAILABLE_MODELS,
     get_active_available_models,
     interactive_select,
+    enable_windows_vt,
+    sanitize_surrogates,
     console
 )
+
+enable_windows_vt()
 
 def make_toolbar(agent: Agent):
     def toolbar():
@@ -638,7 +642,7 @@ def run_interactive(agent: Agent):
                         pass
                 continue
 
-            user_input = raw_input.strip()
+            user_input = sanitize_surrogates(raw_input).strip()
             if not user_input:
                 continue
 

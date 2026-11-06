@@ -150,5 +150,79 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         self.assertIn("find_me_token", res)
         self.assertIn("sample.py", res)
 
+    def test_surrogate_characters_sanitized_in_queue_and_messages(self):
+        """Ensure input containing lone surrogate pairs does not crash UTF-8 encoding or event loop."""
+        surrogate_input = "Corrupted \ud83d text \udc4b emoji"
+        self.agent.queue_prompt(surrogate_input)
+        queued = self.agent.dequeue_prompt()
+        self.assertNotIn("\ud83d", queued)
+        self.assertIn("Corrupted", queued)
+        # Verify it encodes to UTF-8 without raising UnicodeEncodeError
+        encoded = queued.encode("utf-8")
+        self.assertIsInstance(encoded, bytes)
+
+        # Verify add_user_message
+        self.agent.add_user_message(surrogate_input)
+        last_msg = self.agent.messages[-1]["content"]
+        self.assertNotIn("\ud83d", last_msg)
+        self.assertIsInstance(last_msg.encode("utf-8"), bytes)
+
+    def test_safe_file_history_does_not_crash_on_surrogates(self):
+        """Ensure SafeFileHistory writes strings with lone surrogates safely to disk."""
+        from ui import SafeFileHistory
+        hist_path = Path(self.test_dir) / "test_history"
+        hist = SafeFileHistory(str(hist_path))
+        surrogate_str = "Invalid surrogate \ud800 in history"
+        # Should not raise UnicodeEncodeError: 'utf-8' codec can't encode characters: surrogates not allowed
+        hist.store_string(surrogate_str)
+        self.assertTrue(hist_path.exists())
+        content = hist_path.read_text(encoding="utf-8")
+        self.assertIn("Invalid surrogate", content)
+
+    def test_router_sanitizes_surrogate_messages(self):
+        """Ensure router sanitizes lone surrogates before passing to OpenAI client create()."""
+        from router import LLMRouter
+        router = LLMRouter(current_model="openai/gpt-oss-120b")
+        mock_groq = MagicMock()
+        mock_chunk = MagicMock()
+        mock_chunk.choices = [MagicMock()]
+        mock_chunk.choices[0].delta.content = "OK"
+        mock_chunk.choices[0].delta.reasoning_content = None
+        mock_chunk.choices[0].delta.tool_calls = None
+        mock_raw = MagicMock()
+        mock_raw.headers = {}
+        mock_raw.parse.return_value = [mock_chunk]
+        mock_groq.chat.completions.with_raw_response.create.return_value = mock_raw
+        router.clients["groq"] = mock_groq
+
+        messages = [
+            {"role": "user", "content": "Test \ud83d message \udc4b"}
+        ]
+        content, _, _, _ = router.stream_completion(messages=messages)
+        self.assertEqual(content, "OK")
+
+        # Check call arguments
+        call_kwargs = mock_groq.chat.completions.with_raw_response.create.call_args[1]
+        passed_msgs = call_kwargs["messages"]
+        self.assertNotIn("\ud83d", passed_msgs[0]["content"])
+        self.assertIsInstance(passed_msgs[0]["content"].encode("utf-8"), bytes)
+
+    def test_sanitize_surrogates_edge_cases(self):
+        """Test sanitize_surrogates across all edge cases (None, ints, emojis, surrogates)."""
+        from ui import sanitize_surrogates
+        self.assertEqual(sanitize_surrogates(None), "")
+        self.assertEqual(sanitize_surrogates(""), "")
+        self.assertEqual(sanitize_surrogates(123), "123")
+        # Valid multibyte emojis are preserved intact
+        emoji_text = "Hello 👋 world 🚀 and 🛡️"
+        self.assertEqual(sanitize_surrogates(emoji_text), emoji_text)
+        # Lone surrogates are replaced safely without UnicodeEncodeError
+        bad_text = "Bad \ud800 surrogate \ud83d test \udc4b"
+        cleaned = sanitize_surrogates(bad_text)
+        self.assertNotIn("\ud800", cleaned)
+        self.assertNotIn("\ud83d", cleaned)
+        self.assertNotIn("\udc4b", cleaned)
+        self.assertIsInstance(cleaned.encode("utf-8"), bytes)
+
 if __name__ == "__main__":
     unittest.main()

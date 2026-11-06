@@ -15,7 +15,6 @@ from rich.markdown import Markdown
 from rich.text import Text
 from rich.syntax import Syntax
 from rich.box import ROUNDED
-from rich.live import Live
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -37,16 +36,39 @@ if hasattr(sys.stdout, 'reconfigure'):
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
 
-if sys.platform == "win32":
+def enable_windows_vt():
+    """Initializes and enables native Virtual Terminal Processing on Windows console."""
+    if sys.platform != "win32":
+        return
+    try:
+        os.system("")
+    except Exception:
+        pass
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.GetStdHandle(-11)
-        mode = ctypes.c_ulong()
-        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        FILE_SHARE_READ = 1
+        FILE_SHARE_WRITE = 2
+        OPEN_EXISTING = 3
+        h_conout = kernel32.CreateFileW("CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None)
+        if h_conout and h_conout != -1 and h_conout != 0xFFFFFFFFFFFFFFFF:
+            mode = ctypes.c_ulong()
+            if kernel32.GetConsoleMode(ctypes.c_void_p(h_conout), ctypes.byref(mode)):
+                kernel32.SetConsoleMode(ctypes.c_void_p(h_conout), mode.value | 0x0004 | 0x0008)
+            kernel32.CloseHandle(ctypes.c_void_p(h_conout))
     except Exception:
         pass
+
+enable_windows_vt()
+
+def sanitize_surrogates(text: Any) -> str:
+    """Sanitizes text by replacing any lone surrogate code points that crash UTF-8 encoding."""
+    if not isinstance(text, str):
+        return "" if text is None else str(text)
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 console = Console(color_system="auto")
 
@@ -1055,15 +1077,7 @@ class UIStreamHandler:
         self.tool_start_time: float = 0
         self.current_tool_name: str = ""
         self.current_tool_detail: str = ""
-        
-        self.thinking_live: Optional[Live] = None
         self.thinking_stop_event = threading.Event()
-        self.thinking_thread: Optional[threading.Thread] = None
-        
-        self.tool_live: Optional[Live] = None
-        self.tool_stop_event = threading.Event()
-        self.tool_thread: Optional[threading.Thread] = None
-        
         self.streamer = MarkdownStreamer(console)
 
     def on_route_selected(self, model_id: str, reason: str):
@@ -1075,48 +1089,12 @@ class UIStreamHandler:
         console.print(f"[bold cyan]● Loaded context from:[/bold cyan] [dim]{file_list}[/dim]")
 
     def start_thinking(self):
-        """Called immediately when router initiates inference to prevent any frozen screen."""
+        """Called immediately when router initiates inference."""
         self.thought_start_time = time.time()
         self.thinking_stop_event.clear()
-        
-        # Initial transient thinking indicator with live ticker (single-line, non-disruptive)
-        self.thinking_live = Live(
-            Text.from_markup("[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim](0.0s)[/dim]"),
-            console=console,
-            refresh_per_second=10,
-            transient=True
-        )
-        self.thinking_live.start()
-
-        def ticker():
-            while not self.thinking_stop_event.is_set():
-                if self.thought_start_time:
-                    elapsed = time.time() - self.thought_start_time
-                    if self.thinking_live:
-                        try:
-                            self.thinking_live.update(
-                                Text.from_markup(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim]({elapsed:.1f}s)[/dim]")
-                            )
-                        except Exception:
-                            pass
-                time.sleep(0.1)
-
-        self.thinking_thread = threading.Thread(target=ticker, daemon=True)
-        self.thinking_thread.start()
 
     def _flush_thought(self):
         self.thinking_stop_event.set()
-        if self.thinking_thread:
-            self.thinking_thread.join(timeout=0.2)
-            self.thinking_thread = None
-
-        if self.thinking_live is not None:
-            try:
-                self.thinking_live.stop()
-            except Exception:
-                pass
-            self.thinking_live = None
-
         if self.thought_start_time is not None:
             duration = max(0.1, time.time() - self.thought_start_time)
             console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
@@ -1125,73 +1103,27 @@ class UIStreamHandler:
 
     def on_reasoning(self, chunk: str):
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
+        clean_chunk = sanitize_surrogates(clean_chunk)
         self.reasoning_buffer += clean_chunk
         self.last_thought_text += clean_chunk
 
         if self.verbose_thought:
-            if self.thinking_live is not None:
-                try:
-                    self.thinking_live.stop()
-                except Exception:
-                    pass
-                self.thinking_live = None
             console.print(f"[dim italic #8be9fd]{clean_chunk}[/dim italic #8be9fd]", end="")
 
     def on_content(self, chunk: str):
-        # The thinking panel MUST vanish the moment real content starts streaming
+        # The thinking indicator flushes the moment real content starts streaming
         self._flush_thought()
 
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
+        clean_chunk = sanitize_surrogates(clean_chunk)
         self.content_buffer += clean_chunk
         self.streamer.write_chunk(clean_chunk)
 
     def on_tool_delta(self, name: str, chunk: str, full_args: str):
-        """Streams tool call parameters in real time as tokens arrive from LLM."""
         self._flush_thought()
-
-        preview = ""
-        cmd_match = re.search(r'"command"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)', full_args)
-        if cmd_match:
-            preview = cmd_match.group(1).replace("\\n", " ").replace('\\"', '"')
-        else:
-            path_match = re.search(r'"path"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)', full_args)
-            if path_match:
-                preview = path_match.group(1)
-
-        if not preview:
-            preview = full_args.strip().replace("\n", " ").replace('"', '')
-
-        if len(preview) > 65:
-            preview = preview[:62] + "..."
-
-        verb = "Running" if name == "run_command" else "Exploring" if name in ["read_file", "list_dir"] else "Searching files" if name == "search_files" else "Searching web" if name == "search_web" else "Fetching" if name == "fetch_url" else "Delegating to" if name == "invoke_subagent" else "Preparing"
-        msg = f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{name}[/white] [dim]{preview}...[/dim]"
-
-        if self.tool_live is None:
-            self.tool_live = Live(
-                Text.from_markup(msg),
-                console=console,
-                transient=True,
-                refresh_per_second=15
-            )
-            self.tool_live.start()
-        else:
-            try:
-                self.tool_live.update(Text.from_markup(msg))
-            except Exception:
-                pass
 
     def on_tool_start(self, name: str, args: dict):
         self._flush_thought()
-
-        # Stop streaming live indicator if active
-        if self.tool_live:
-            try:
-                self.tool_live.stop()
-            except Exception:
-                pass
-            self.tool_live = None
-
         self.tool_start_time = time.time()
         self.current_tool_name = name
 
@@ -1233,45 +1165,9 @@ class UIStreamHandler:
             short_detail = short_detail[:72] + "..."
         self.current_tool_detail = short_detail
 
-        self.tool_stop_event.clear()
-
-        # Display orange live running status in that lower space while script is executing
-        self.tool_live = Live(
-            Text.from_markup(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]"),
-            console=console,
-            refresh_per_second=10,
-            transient=True
-        )
-        self.tool_live.start()
-
-        def ticker():
-            while not self.tool_stop_event.is_set():
-                elapsed = time.time() - self.tool_start_time
-                if self.tool_live:
-                    try:
-                        self.tool_live.update(
-                            Text.from_markup(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white] [dim]({elapsed:.1f}s)[/dim]")
-                        )
-                    except Exception:
-                        pass
-                time.sleep(0.1)
-
-        self.tool_thread = threading.Thread(target=ticker, daemon=True)
-        self.tool_thread.start()
+        console.print(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]")
 
     def on_tool_finish(self, name: str, result: str):
-        self.tool_stop_event.set()
-        if self.tool_thread:
-            self.tool_thread.join(timeout=0.3)
-            self.tool_thread = None
-
-        if self.tool_live:
-            try:
-                self.tool_live.stop()
-            except Exception:
-                pass
-            self.tool_live = None
-
         duration = max(0.1, time.time() - self.tool_start_time)
         detail = self.current_tool_detail
 
@@ -1313,22 +1209,15 @@ class UIStreamHandler:
 
     def finish_turn(self):
         self._flush_thought()
-        
-        self.tool_stop_event.set()
-        if self.tool_thread:
-            self.tool_thread.join(timeout=0.2)
-            self.tool_thread = None
-
-        if self.tool_live:
-            try:
-                self.tool_live.stop()
-            except Exception:
-                pass
-            self.tool_live = None
-
         self.streamer.flush()
         sys.stdout.write("\n")
         sys.stdout.flush()
+
+class SafeFileHistory(FileHistory):
+    """FileHistory that guarantees all strings are cleansed of invalid surrogate characters before UTF-8 writing."""
+    def store_string(self, string: str) -> None:
+        safe_string = sanitize_surrogates(string)
+        super().store_string(safe_string)
 
 def create_prompt_session(
     get_bottom_toolbar: Optional[Callable] = None,
@@ -1413,7 +1302,10 @@ def create_prompt_session(
                     b.text = matches[0]
                     b.cursor_position = len(b.text)
 
-        # 3. Always validate and handle (execute) on Enter!
+        # 3. Always sanitize surrogate characters and validate/handle (execute) on Enter!
+        if b.text:
+            b.text = sanitize_surrogates(b.text)
+            b.cursor_position = min(b.cursor_position, len(b.text))
         b.validate_and_handle()
 
     @kb.add('escape', 'enter')
@@ -1460,7 +1352,7 @@ def create_prompt_session(
             output = DummyOutput()
 
     session = PromptSession(
-        history=FileHistory(str(HISTORY_FILE)),
+        history=SafeFileHistory(str(HISTORY_FILE)),
         auto_suggest=AutoSuggestFromHistory(),
         completer=AGXCompleter(workspace=workspace),
         key_bindings=kb,

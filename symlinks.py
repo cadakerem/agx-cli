@@ -97,13 +97,16 @@ def load_skills() -> list:
 
     return sorted(skills, key=lambda x: x["name"])
 
-def build_skills_summary() -> str:
-    """Formats skills list for system prompt injection."""
+def build_skills_summary(max_desc_len: int = 140) -> str:
+    """Formats skills list for system prompt injection in high-density compact form to conserve token quotas."""
     skills = load_skills()
     if not skills:
         return "No skills installed."
     
     lines = ["Available skills:"]
     for s in skills:
-        lines.append(f"- {s['name']} ({s['path']}): {s['description']}")
+        desc = s['description'].strip().replace("\n", " ")
+        if len(desc) > max_desc_len:
+            desc = desc[:max_desc_len - 3] + "..."
+        lines.append(f"- {s['name']} ({s['path']}): {desc}")
     return "\n".join(lines)

@@ -15,6 +15,7 @@ from rich.markdown import Markdown
 from rich.text import Text
 from rich.syntax import Syntax
 from rich.box import ROUNDED
+from rich.live import Live
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -1086,6 +1087,8 @@ class UIStreamHandler:
         self.current_tool_name: str = ""
         self.current_tool_detail: str = ""
         self.thinking_stop_event = threading.Event()
+        self.thinking_thread: Optional[threading.Thread] = None
+        self.thinking_live: Optional[Live] = None
         self.streamer = MarkdownStreamer(console)
 
     def on_route_selected(self, model_id: str, reason: str):
@@ -1097,12 +1100,54 @@ class UIStreamHandler:
         console.print(f"[bold cyan]● Loaded context from:[/bold cyan] [dim]{file_list}[/dim]")
 
     def start_thinking(self):
-        """Called immediately when router initiates inference."""
+        """Called immediately when router initiates inference to provide live feedback."""
         self.thought_start_time = time.time()
         self.thinking_stop_event.clear()
 
+        # Display single-line transient thinking indicator with live counter
+        try:
+            self.thinking_live = Live(
+                Text.from_markup("[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim](0.0s)[/dim]"),
+                console=console,
+                refresh_per_second=4,
+                transient=True
+            )
+            self.thinking_live.start()
+        except Exception:
+            self.thinking_live = None
+
+        def ticker():
+            while not self.thinking_stop_event.is_set():
+                if self.thought_start_time:
+                    elapsed = time.time() - self.thought_start_time
+                    if self.thinking_live:
+                        try:
+                            self.thinking_live.update(
+                                Text.from_markup(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim]({elapsed:.1f}s)[/dim]")
+                            )
+                        except Exception:
+                            pass
+                time.sleep(0.25)
+
+        self.thinking_thread = threading.Thread(target=ticker, daemon=True)
+        self.thinking_thread.start()
+
     def _flush_thought(self):
         self.thinking_stop_event.set()
+        if self.thinking_thread:
+            try:
+                self.thinking_thread.join(timeout=0.3)
+            except Exception:
+                pass
+            self.thinking_thread = None
+
+        if self.thinking_live is not None:
+            try:
+                self.thinking_live.stop()
+            except Exception:
+                pass
+            self.thinking_live = None
+
         if self.thought_start_time is not None:
             duration = max(0.1, time.time() - self.thought_start_time)
             console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
@@ -1116,6 +1161,12 @@ class UIStreamHandler:
         self.last_thought_text += clean_chunk
 
         if self.verbose_thought:
+            if self.thinking_live is not None:
+                try:
+                    self.thinking_live.stop()
+                except Exception:
+                    pass
+                self.thinking_live = None
             console.print(f"[dim italic #8be9fd]{clean_chunk}[/dim italic #8be9fd]", end="")
 
     def on_content(self, chunk: str):

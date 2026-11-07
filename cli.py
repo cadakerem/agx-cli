@@ -559,13 +559,10 @@ def run_interactive(agent: Agent):
     session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent), workspace=agent.workspace, agent=agent)
     print_banner(agent.router.current_model, agent.workspace)
 
-    def print_turn_divider():
+    def get_prompt_msg():
         cols = shutil.get_terminal_size().columns
         line = "─" * max(10, cols - 3)
-        console.print(f"[dim]{line}[/dim]")
-
-    prompt_msg = HTML('<style fg="#00d7ff"><b>&gt; </b></style>')
-    print_turn_divider()
+        return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
 
     last_ctrl_c = 0.0
     stop_worker = threading.Event()
@@ -615,7 +612,6 @@ def run_interactive(agent: Agent):
                 if hasattr(agent, "turn_lock"):
                     agent.turn_lock.release()
                 agent.is_busy = False
-                print_turn_divider()
 
     worker_thread = threading.Thread(target=turn_worker_loop, daemon=True)
     worker_thread.start()
@@ -626,6 +622,7 @@ def run_interactive(agent: Agent):
             if pre_fill:
                 agent._interrupted_input = ""
 
+            prompt_msg = get_prompt_msg()
             with patch_stdout(raw=True):
                 raw_input = session.prompt(prompt_msg, default=pre_fill)
 
@@ -654,7 +651,6 @@ def run_interactive(agent: Agent):
                 if should_exit:
                     stop_worker.set()
                     break
-                print_turn_divider()
                 continue
 
             # If agent is busy, queue prompt with Antigravity-style notice

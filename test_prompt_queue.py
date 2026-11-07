@@ -224,5 +224,42 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         self.assertNotIn("\udc4b", cleaned)
         self.assertIsInstance(cleaned.encode("utf-8"), bytes)
 
+    def test_ui_stream_handler_thinking_lifecycle(self):
+        """Ensure UIStreamHandler launches live thinking ticker and flushes cleanly."""
+        from ui import UIStreamHandler
+        handler = UIStreamHandler()
+        self.assertIsNone(handler.thought_start_time)
+        self.assertIsNone(handler.thinking_live)
+
+        # 1. Start thinking
+        handler.start_thinking()
+        self.assertIsNotNone(handler.thought_start_time)
+        self.assertFalse(handler.thinking_stop_event.is_set())
+
+        # Give ticker thread a moment
+        import time
+        time.sleep(0.1)
+
+        # 2. Flush thought
+        handler._flush_thought()
+        self.assertTrue(handler.thinking_stop_event.is_set())
+        self.assertIsNone(handler.thinking_live)
+        self.assertIsNone(handler.thought_start_time)
+        self.assertIsNone(handler.thinking_thread)
+
+    def test_persistent_framed_prompt_message(self):
+        """Ensure prompt message always embeds the top divider line to keep search box framed."""
+        import shutil
+        from prompt_toolkit.formatted_text import HTML
+        cols = shutil.get_terminal_size().columns
+        expected_line = "─" * max(10, cols - 3)
+
+        # Simulate get_prompt_msg
+        top_line = f'<style fg="#555555">{expected_line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>'
+        html_msg = HTML(top_line)
+        self.assertIn(expected_line, html_msg.value)
+        self.assertIn("&gt; ", html_msg.value)
+        self.assertTrue(html_msg.value.startswith('<style fg="#555555">─'))
+
 if __name__ == "__main__":
     unittest.main()

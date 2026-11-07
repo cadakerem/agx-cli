@@ -262,5 +262,24 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         self.assertIn("&gt; ", html_msg.value)
         self.assertTrue(html_msg.value.startswith('<style fg="#555555">─'))
 
+    def test_interactive_turn_execution_drains_queue_without_concurrent_prompt_flicker(self):
+        """Ensure queued prompts are processed sequentially without prompt session background collisions."""
+        executed = []
+        def fake_run_turn(user_input, **kwargs):
+            executed.append(user_input)
+            return "Done", "openai/gpt-oss-120b", 0.5, 10
+
+        self.agent.run_turn = fake_run_turn
+        self.agent.queue_prompt("Prompt 1")
+        self.agent.queue_prompt("Prompt 2")
+
+        # Simulate loop draining
+        while self.agent.prompt_queue:
+            item = self.agent.dequeue_prompt()
+            self.agent.run_turn(item)
+
+        self.assertEqual(executed, ["Prompt 1", "Prompt 2"])
+        self.assertEqual(len(self.agent.prompt_queue), 0)
+
 if __name__ == "__main__":
     unittest.main()

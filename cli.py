@@ -590,8 +590,9 @@ def run_interactive(agent: Agent):
             if hasattr(agent, "turn_lock"):
                 agent.turn_lock.acquire()
 
-            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+            handler = None
             try:
+                handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
                 if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
                     agent.remote_bridge.notify_terminal_start(current_prompt)
 
@@ -612,10 +613,12 @@ def run_interactive(agent: Agent):
                     agent.remote_bridge.notify_terminal_finish(answer, model_used, dur, tokens)
 
             except KeyboardInterrupt:
-                handler.finish_turn()
+                if handler:
+                    handler.finish_turn()
                 console.print("\n[yellow][Turn interrupted by user][/yellow]\n")
             except Exception as e:
-                handler.finish_turn()
+                if handler:
+                    handler.finish_turn()
                 console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
             finally:
                 if hasattr(agent, "turn_lock"):

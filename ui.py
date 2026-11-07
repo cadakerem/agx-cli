@@ -1366,6 +1366,11 @@ def create_prompt_session(
             event.app.invalidate()
             return
 
+        # If agent is busy executing a turn or items are queued, propagate KeyboardInterrupt to cancel
+        if agent and (getattr(agent, "is_busy", False) or len(getattr(agent, "prompt_queue", [])) > 0):
+            event.app.exit(exception=KeyboardInterrupt())
+            return
+
         now = time.time()
         last = getattr(agent, "_last_ctrl_c", local_ctrl_c[0]) if agent else local_ctrl_c[0]
         if (now - last) < 3.0:

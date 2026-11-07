@@ -290,5 +290,37 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         self.assertEqual(executed, ["Prompt 1", "Prompt 2"])
         self.assertEqual(len(self.agent.prompt_queue), 0)
 
+    def test_ctrl_c_handler_interrupts_busy_agent_or_queued_prompts(self):
+        """Ensure Ctrl+C keybinding raises KeyboardInterrupt when agent is busy or has queued prompts."""
+        from ui import create_prompt_session
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+
+        session = create_prompt_session(agent=self.agent, input=DummyInput(), output=DummyOutput())
+        ctrl_c_matches = [
+            b for r in getattr(session.app.key_bindings, 'registries', [])
+            for b in r.bindings if getattr(b.handler, '__name__', '') == 'on_ctrl_c'
+        ]
+        self.assertTrue(len(ctrl_c_matches) > 0)
+        handler = ctrl_c_matches[0].handler
+
+        # Case 1: Agent is busy with empty buffer -> should exit with KeyboardInterrupt
+        event = MagicMock()
+        event.current_buffer.text = ""
+        self.agent.is_busy = True
+        handler(event)
+        event.app.exit.assert_called_once()
+        call_kwargs = event.app.exit.call_args[1]
+        self.assertIsInstance(call_kwargs.get("exception"), KeyboardInterrupt)
+
+        # Case 2: Agent has queued items -> should also exit with KeyboardInterrupt
+        event.reset_mock()
+        self.agent.is_busy = False
+        self.agent.queue_prompt("queued item")
+        handler(event)
+        event.app.exit.assert_called_once()
+        call_kwargs = event.app.exit.call_args[1]
+        self.assertIsInstance(call_kwargs.get("exception"), KeyboardInterrupt)
+
 if __name__ == "__main__":
     unittest.main()

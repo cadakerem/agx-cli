@@ -379,13 +379,13 @@ VERIFIED_CODING_MODELS = [
         "features": ["Free Community Tier", "Chain-of-Thought", "550B MoE"]
     },
     {
-        "id": "openrouter/google/gemma-4-31b-it:free",
+        "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
         "provider": "openrouter",
-        "name": "Google Gemma 4 31B (OpenRouter Free)",
-        "type": "Specialized Instruction & Coding",
-        "params": "31B",
+        "name": "Nemotron-3 Nano 30B Reasoning (OpenRouter Free)",
+        "type": "Chain-of-Thought Reasoning & Logic",
+        "params": "30B",
         "speed": "Fast (Community Cloud)",
-        "features": ["Free Community Tier", "Instruction Tuned", "Fast Response"]
+        "features": ["Free Community Tier", "Chain-of-Thought", "High Reasoning"]
     },
     {
         "id": "mistral/codestral-latest",

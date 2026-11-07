@@ -216,7 +216,9 @@ class Agent:
             base = "Google Gemini 3.8 Flash" if is_auto else f"Google ({short}{effort_tag})"
             return f"{base}{effort_tag}" if is_auto and effort_tag else base
         elif provider == "openrouter":
-            if "550b" in model_id.lower() or "nemotron" in model_id.lower():
+            if "30b" in model_id.lower() or "nano" in model_id.lower():
+                return "OpenRouter Nemotron 30B" if is_auto else "OpenRouter (nemotron-30b:free)"
+            elif "550b" in model_id.lower() or "ultra" in model_id.lower() or "nemotron" in model_id.lower():
                 return "OpenRouter Nemotron 550B" if is_auto else "OpenRouter (nemotron-550b:free)"
             elif "gemma" in model_id.lower() or "31b" in model_id.lower():
                 return "OpenRouter Gemma 4 31B" if is_auto else "OpenRouter (gemma-4-31b:free)"

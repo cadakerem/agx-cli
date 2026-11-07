@@ -47,6 +47,14 @@ def enable_windows_vt():
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        for std_id in (-11, -12):  # STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+            h = kernel32.GetStdHandle(std_id)
+            if h and h != -1:
+                mode = ctypes.c_ulong()
+                if kernel32.GetConsoleMode(ctypes.c_void_p(h), ctypes.byref(mode)):
+                    kernel32.SetConsoleMode(ctypes.c_void_p(h), mode.value | 0x0004 | 0x0008)
+
         kernel32.CreateFileW.restype = ctypes.c_void_p
         GENERIC_READ = 0x80000000
         GENERIC_WRITE = 0x40000000
@@ -214,11 +222,11 @@ AVAILABLE_MODELS = [
     },
     {
         "num": "8",
-        "id": "openrouter/google/gemma-4-31b-it:free",
-        "name": "OpenRouter Gemma 4 31B (:free)",
+        "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "name": "OpenRouter Nemotron 30B (:free)",
         "provider": "OPENROUTER",
-        "params": "31B",
-        "desc": "Google Gemma 4 Free Tier on OpenRouter • Fast Instruction Model"
+        "params": "30B",
+        "desc": "OpenRouter Free Community Tier • Fast Chain-of-Thought Reasoning"
     },
     {
         "num": "9",

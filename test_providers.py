@@ -171,5 +171,51 @@ class TestMultiProviderArchitecture(unittest.TestCase):
             "nvidia/nemotron-3-ultra-550b-a55b"
         )
 
+    def test_openrouter_nemotron_30b_free_registration(self):
+        """Verify OpenRouter Nemotron 30B free model resolution, display label, and active status."""
+        from cli import resolve_model_argument
+        from agent import Agent
+
+        self.assertEqual(
+            resolve_model_argument("openrouter 30b"),
+            "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        )
+        self.assertEqual(
+            resolve_model_argument("openrouter nano"),
+            "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        )
+
+        agent = Agent(workspace=".")
+        agent.router.set_model("openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+        self.assertEqual(agent.get_model_display_name(), "OpenRouter (nemotron-30b:free)")
+
+    def test_patch_stdout_raw_preserves_ansi_escapes(self):
+        """Ensure StdoutProxy with raw=True preserves VT/ANSI escape sequences without converting \\x1b to ?."""
+        from prompt_toolkit.patch_stdout import StdoutProxy
+        from prompt_toolkit.output.vt100 import Vt100_Output
+        from prompt_toolkit.application.current import create_app_session
+        from io import StringIO
+
+        s = StringIO()
+        out = Vt100_Output(s, lambda: (0, 0))
+
+        with create_app_session(output=out):
+            # raw=False (the old default bug) converts \x1b to ?
+            proxy_false = StdoutProxy(raw=False)
+            proxy_false._write("\033[38;2;98;114;164m●\033[0m\n")
+            proxy_false._write_and_flush(None, proxy_false._flush_queue.get())
+            corrupted = s.getvalue()
+            self.assertIn("?[38;2", corrupted)
+
+            # raw=True preserves ANSI sequences cleanly
+            s.truncate(0)
+            s.seek(0)
+            proxy_true = StdoutProxy(raw=True)
+            proxy_true._write("\033[38;2;98;114;164m●\033[0m\n")
+            proxy_true._write_and_flush(None, proxy_true._flush_queue.get())
+            clean = s.getvalue()
+            self.assertIn("\033[38;2;98;114;164m", clean)
+            self.assertNotIn("?[38;2", clean)
+
 if __name__ == "__main__":
     unittest.main()

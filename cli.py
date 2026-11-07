@@ -154,8 +154,10 @@ def resolve_model_argument(arg: str) -> str:
 
     # 3. Match OpenRouter queries FIRST (strictly before Nvidia to prevent 550b/nemotron collision)
     if any(k in arg_clean for k in ["openrouter", ":free", "free"]):
+        if any(k in arg_clean for k in ["30b", "nano", "small"]):
+            return "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
         if any(k in arg_clean for k in ["gemma", "31b"]):
-            return "openrouter/google/gemma-4-31b-it:free"
+            return "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
         return "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
 
     # 4. Nvidia NIM queries
@@ -624,7 +626,7 @@ def run_interactive(agent: Agent):
             if pre_fill:
                 agent._interrupted_input = ""
 
-            with patch_stdout():
+            with patch_stdout(raw=True):
                 raw_input = session.prompt(prompt_msg, default=pre_fill)
 
             if raw_input == "__EXIT__":

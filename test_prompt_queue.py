@@ -79,6 +79,15 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         self.assertFalse(handled_clear)
         self.assertEqual(len(self.agent.prompt_queue), 0)
 
+        # Test /stop and /cancel
+        self.agent.queue_prompt("Pending task")
+        self.agent.is_busy = True
+        self.assertFalse(self.agent.is_interrupted)
+        handled_stop = handle_slash_command("/stop", self.agent)
+        self.assertFalse(handled_stop)
+        self.assertTrue(self.agent.is_interrupted)
+        self.assertEqual(len(self.agent.prompt_queue), 0)
+
     def test_tool_obsidian_write_create_and_append(self):
         fake_vault = Path(self.test_dir) / "ObsidianVault"
         with patch("pathlib.Path.home", return_value=Path(self.test_dir)):

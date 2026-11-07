@@ -381,6 +381,15 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd in ["/clear-queue", "/cq"]:
         cleared = agent.clear_queue()
         console.print(f"[bold green]✔ Cleared {cleared} queued prompt(s).[/bold green]\n")
+    elif cmd in ["/stop", "/cancel", "/abort"]:
+        cleared = agent.clear_queue()
+        if getattr(agent, "is_busy", False):
+            agent.is_interrupted = True
+            console.print("[bold yellow]🛑 Cancellation requested for active turn and queue cleared.[/bold yellow]\n")
+        elif cleared > 0:
+            console.print(f"[bold green]✔ Cleared {cleared} queued prompt(s).[/bold green]\n")
+        else:
+            console.print("[dim]No active task or queued prompts to cancel.[/dim]\n")
     elif cmd.startswith("/github") or cmd.startswith("/gh"):
         gh_arg = (arg or "").strip()
         parts = gh_arg.split(maxsplit=1)
@@ -564,53 +573,59 @@ def run_interactive(agent: Agent):
         line = "─" * max(10, cols - 3)
         return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
 
-    def execute_turn(prompt_text: str):
-        agent.is_busy = True
-        if hasattr(agent, "turn_lock"):
-            agent.turn_lock.acquire()
-
-        handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
-        try:
-            if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
-                agent.remote_bridge.notify_terminal_start(prompt_text)
-
-            answer, model_used, dur, tokens = agent.run_turn(
-                user_input=prompt_text,
-                on_content=handler.on_content,
-                on_reasoning=handler.on_reasoning,
-                on_tool_start=handler.on_tool_start,
-                on_tool_finish=handler.on_tool_finish,
-                on_tool_delta=handler.on_tool_delta,
-                on_route_selected=handler.on_route_selected,
-                on_thinking_start=handler.start_thinking,
-                on_attached_files=handler.on_attached_files
-            )
-            handler.finish_turn()
-
-            if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
-                agent.remote_bridge.notify_terminal_finish(answer, model_used, dur, tokens)
-
-        except KeyboardInterrupt:
-            handler.finish_turn()
-            console.print("\n[yellow][Turn interrupted by user][/yellow]\n")
-        except Exception as e:
-            handler.finish_turn()
-            console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
-        finally:
-            if hasattr(agent, "turn_lock"):
-                agent.turn_lock.release()
-            agent.is_busy = False
-
     last_ctrl_c = 0.0
+    stop_worker = threading.Event()
 
-    while True:
-        # 1. First process any pending queued prompts (e.g. from Telegram remote bridge or /queue)
-        if getattr(agent, "prompt_queue", None) and len(agent.prompt_queue) > 0:
-            current_prompt = agent.dequeue_prompt()
-            if current_prompt:
-                execute_turn(current_prompt)
+    def turn_worker_loop():
+        while not stop_worker.is_set():
+            if not getattr(agent, "prompt_queue", None):
+                time.sleep(0.04)
                 continue
 
+            current_prompt = agent.dequeue_prompt()
+            if not current_prompt:
+                continue
+
+            agent.is_busy = True
+            if hasattr(agent, "turn_lock"):
+                agent.turn_lock.acquire()
+
+            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+            try:
+                if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
+                    agent.remote_bridge.notify_terminal_start(current_prompt)
+
+                answer, model_used, dur, tokens = agent.run_turn(
+                    user_input=current_prompt,
+                    on_content=handler.on_content,
+                    on_reasoning=handler.on_reasoning,
+                    on_tool_start=handler.on_tool_start,
+                    on_tool_finish=handler.on_tool_finish,
+                    on_tool_delta=handler.on_tool_delta,
+                    on_route_selected=handler.on_route_selected,
+                    on_thinking_start=handler.start_thinking,
+                    on_attached_files=handler.on_attached_files
+                )
+                handler.finish_turn()
+
+                if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
+                    agent.remote_bridge.notify_terminal_finish(answer, model_used, dur, tokens)
+
+            except KeyboardInterrupt:
+                handler.finish_turn()
+                console.print("\n[yellow][Turn interrupted by user][/yellow]\n")
+            except Exception as e:
+                handler.finish_turn()
+                console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
+            finally:
+                if hasattr(agent, "turn_lock"):
+                    agent.turn_lock.release()
+                agent.is_busy = False
+
+    worker_thread = threading.Thread(target=turn_worker_loop, daemon=True)
+    worker_thread.start()
+
+    while not stop_worker.is_set():
         try:
             pre_fill = getattr(agent, "_interrupted_input", "")
             if pre_fill:
@@ -622,6 +637,7 @@ def run_interactive(agent: Agent):
 
             if raw_input == "__EXIT__":
                 console.print("\n[dim]Session closed.[/dim]")
+                stop_worker.set()
                 break
             agent._last_ctrl_c = 0.0
             last_ctrl_c = 0.0
@@ -638,29 +654,49 @@ def run_interactive(agent: Agent):
             if not user_input:
                 continue
 
+            # Handle cancellation commands: /stop, /cancel
+            if user_input.lower() in ["/stop", "/cancel", "/abort"]:
+                cleared = agent.clear_queue()
+                if getattr(agent, "is_busy", False):
+                    agent.is_interrupted = True
+                    console.print("[bold yellow]🛑 Cancellation requested for active turn and queue cleared.[/bold yellow]\n")
+                elif cleared > 0:
+                    console.print(f"[bold green]✔ Cleared {cleared} queued prompt(s).[/bold green]\n")
+                else:
+                    console.print("[dim]No active task or queued prompts to cancel.[/dim]\n")
+                continue
+
             # Handle Slash Commands
             if user_input.startswith("/"):
                 should_exit = handle_slash_command(user_input, agent)
                 if should_exit:
+                    stop_worker.set()
                     break
                 continue
 
-            # Execute turn directly without patch_stdout wrapping streaming tokens
-            execute_turn(user_input)
+            # Antigravity-style persistent prompt queue:
+            # If agent is busy, queue prompt with live notice and keep prompt open
+            if agent.is_busy:
+                q_len = agent.queue_prompt(user_input)
+                console.print(f"[bold cyan]📥 [Queued #{q_len}][/bold cyan] [dim]{user_input}[/dim]")
+            else:
+                agent.queue_prompt(user_input)
 
         except KeyboardInterrupt:
-            # If items are queued, clear queue
-            if len(getattr(agent, "prompt_queue", [])) > 0:
+            # If agent is currently busy or items are queued, clear queue / interrupt
+            if agent.is_busy or len(getattr(agent, "prompt_queue", [])) > 0:
                 cleared = agent.clear_queue()
                 if cleared > 0:
                     console.print(f"\n[yellow][Cleared {cleared} queued prompt(s)][/yellow]")
-                else:
-                    console.print("\n[yellow][Interrupted][/yellow]")
+                if agent.is_busy:
+                    agent.is_interrupted = True
+                    console.print("[yellow][Interrupting active task...][/yellow]")
                 continue
 
             now = time.time()
             if now - last_ctrl_c < 3.0:
                 console.print("\n[dim]Session closed.[/dim]")
+                stop_worker.set()
                 break
             else:
                 last_ctrl_c = now
@@ -668,6 +704,7 @@ def run_interactive(agent: Agent):
                 continue
         except EOFError:
             console.print("\n[dim]Session closed.[/dim]")
+            stop_worker.set()
             break
 
 def run_print_mode(agent: Agent, prompt: str):

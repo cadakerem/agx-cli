@@ -99,6 +99,8 @@ SLASH_COMMAND_DEFS = {
     "/approval": "Configure approval mode (/approval auto|smart|strict, /yolo, /safe)",
     "/queue": "View queued prompts waiting to execute (/queue, /q)",
     "/clear-queue": "Clear all pending prompts from the queue (/clear-queue, /cq)",
+    "/stop": "Cancel current turn and clear prompt queue (/stop, /cancel)",
+    "/cancel": "Cancel current turn and clear prompt queue (/cancel, /abort)",
     "/github": "Interact with GitHub issues and PRs (/github list|prs|view)",
     "/git": "Execute Git commands directly in workspace (/git status, diff, commit, log)",
     "/remote-control": "Start on-demand Telegram Remote Control bridge (/remote)",
@@ -1105,24 +1107,11 @@ class UIStreamHandler:
         self.thought_rendered = True
 
         try:
-            sys.stdout.write("\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m \033[2m(0.0s)\033[0m\n")
+            sys.stdout.write("\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m\n")
             sys.stdout.flush()
         except Exception:
             pass
-
-        def ticker():
-            while not self.thinking_stop_event.is_set():
-                if self.thought_start_time:
-                    elapsed = time.time() - self.thought_start_time
-                    try:
-                        sys.stdout.write(f"\033[1A\r\033[2K\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m \033[2m({elapsed:.1f}s)\033[0m\n")
-                        sys.stdout.flush()
-                    except Exception:
-                        pass
-                time.sleep(0.5)
-
-        self.thinking_thread = threading.Thread(target=ticker, daemon=True)
-        self.thinking_thread.start()
+        self.thinking_thread = None
 
     def _flush_thought(self):
         self.thinking_stop_event.set()
@@ -1136,11 +1125,8 @@ class UIStreamHandler:
         if self.thought_start_time is not None:
             duration = max(0.1, time.time() - self.thought_start_time)
             try:
-                if getattr(self, "thought_rendered", False):
-                    sys.stdout.write(f"\033[1A\r\033[2K\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
-                    sys.stdout.flush()
-                else:
-                    console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
+                sys.stdout.write(f"\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
+                sys.stdout.flush()
             except Exception:
                 console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
             self.reasoning_buffer = ""

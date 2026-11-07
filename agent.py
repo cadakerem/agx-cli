@@ -159,6 +159,7 @@ class Agent:
         import collections
         self.prompt_queue = collections.deque()
         self.is_busy: bool = False
+        self.is_interrupted: bool = False
         self.remote_bridge: Optional[Any] = None
         self.auto_compact: bool = True
         self.compact_threshold: int = 8000
@@ -792,7 +793,14 @@ Active Workspace: {self.workspace}
             if on_route_selected:
                 on_route_selected(model_id, reason)
 
+        self.is_interrupted = False
+
         while iteration < max_tool_iterations:
+            if getattr(self, "is_interrupted", False):
+                self.is_interrupted = False
+                final_answer = "(Turn cancelled by user)"
+                break
+
             iteration += 1
 
             # Trigger thinking indicator immediately to prevent any frozen screen

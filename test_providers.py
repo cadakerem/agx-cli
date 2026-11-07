@@ -217,5 +217,37 @@ class TestMultiProviderArchitecture(unittest.TestCase):
             self.assertIn("\033[38;2;98;114;164m", clean)
             self.assertNotIn("?[38;2", clean)
 
+    def test_auto_route_large_context_to_1m_nemotron(self):
+        """Ensure auto-mode routes multi-tool turns exceeding 7,000 tokens to 1M Nemotron 550B Free."""
+        from unittest.mock import MagicMock
+        router = LLMRouter(current_model="auto")
+
+        # Create large messages list (>30,000 chars -> >7,500 tokens)
+        large_content = "X" * 32000
+        large_messages = [
+            {"role": "user", "content": "What is status?"},
+            {"role": "assistant", "content": "Checking..."},
+            {"role": "tool", "content": large_content}
+        ]
+
+        mock_openrouter = MagicMock()
+        mock_chunk = MagicMock()
+        mock_chunk.choices = [MagicMock()]
+        mock_chunk.choices[0].delta.content = "Summary of large codebase"
+        mock_chunk.choices[0].delta.reasoning_content = None
+        mock_chunk.choices[0].delta.tool_calls = None
+        mock_raw = MagicMock()
+        mock_raw.headers = {}
+        mock_raw.parse.return_value = [mock_chunk]
+        mock_openrouter.chat.completions.with_raw_response.create.return_value = mock_raw
+        router.clients["openrouter"] = mock_openrouter
+
+        content, _, _, resolved_id = router.stream_completion(
+            messages=large_messages
+        )
+
+        self.assertEqual(content, "Summary of large codebase")
+        self.assertEqual(resolved_id, "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+
 if __name__ == "__main__":
     unittest.main()

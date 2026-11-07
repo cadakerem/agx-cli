@@ -229,12 +229,13 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         from ui import UIStreamHandler
         handler = UIStreamHandler()
         self.assertIsNone(handler.thought_start_time)
-        self.assertIsNone(handler.thinking_live)
+        self.assertFalse(getattr(handler, "thought_rendered", False))
 
         # 1. Start thinking
         handler.start_thinking()
         self.assertIsNotNone(handler.thought_start_time)
         self.assertFalse(handler.thinking_stop_event.is_set())
+        self.assertTrue(getattr(handler, "thought_rendered", False))
 
         # Give ticker thread a moment
         import time
@@ -243,7 +244,7 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         # 2. Flush thought
         handler._flush_thought()
         self.assertTrue(handler.thinking_stop_event.is_set())
-        self.assertIsNone(handler.thinking_live)
+        self.assertFalse(getattr(handler, "thought_rendered", False))
         self.assertIsNone(handler.thought_start_time)
         self.assertIsNone(handler.thinking_thread)
 

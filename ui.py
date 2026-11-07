@@ -1088,7 +1088,6 @@ class UIStreamHandler:
         self.current_tool_detail: str = ""
         self.thinking_stop_event = threading.Event()
         self.thinking_thread: Optional[threading.Thread] = None
-        self.thinking_live: Optional[Live] = None
         self.streamer = MarkdownStreamer(console)
 
     def on_route_selected(self, model_id: str, reason: str):
@@ -1103,31 +1102,24 @@ class UIStreamHandler:
         """Called immediately when router initiates inference to provide live feedback."""
         self.thought_start_time = time.time()
         self.thinking_stop_event.clear()
+        self.thought_rendered = True
 
-        # Display single-line transient thinking indicator with live counter
         try:
-            self.thinking_live = Live(
-                Text.from_markup("[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim](0.0s)[/dim]"),
-                console=console,
-                refresh_per_second=4,
-                transient=True
-            )
-            self.thinking_live.start()
+            sys.stdout.write("\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m \033[2m(0.0s)\033[0m\n")
+            sys.stdout.flush()
         except Exception:
-            self.thinking_live = None
+            pass
 
         def ticker():
             while not self.thinking_stop_event.is_set():
                 if self.thought_start_time:
                     elapsed = time.time() - self.thought_start_time
-                    if self.thinking_live:
-                        try:
-                            self.thinking_live.update(
-                                Text.from_markup(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thinking...[/bold #e5c07b] [dim]({elapsed:.1f}s)[/dim]")
-                            )
-                        except Exception:
-                            pass
-                time.sleep(0.25)
+                    try:
+                        sys.stdout.write(f"\033[1A\r\033[2K\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m \033[2m({elapsed:.1f}s)\033[0m\n")
+                        sys.stdout.flush()
+                    except Exception:
+                        pass
+                time.sleep(0.5)
 
         self.thinking_thread = threading.Thread(target=ticker, daemon=True)
         self.thinking_thread.start()
@@ -1141,18 +1133,19 @@ class UIStreamHandler:
                 pass
             self.thinking_thread = None
 
-        if self.thinking_live is not None:
-            try:
-                self.thinking_live.stop()
-            except Exception:
-                pass
-            self.thinking_live = None
-
         if self.thought_start_time is not None:
             duration = max(0.1, time.time() - self.thought_start_time)
-            console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
+            try:
+                if getattr(self, "thought_rendered", False):
+                    sys.stdout.write(f"\033[1A\r\033[2K\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
+                    sys.stdout.flush()
+                else:
+                    console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
+            except Exception:
+                console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
             self.reasoning_buffer = ""
             self.thought_start_time = None
+            self.thought_rendered = False
 
     def on_reasoning(self, chunk: str):
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
@@ -1161,12 +1154,7 @@ class UIStreamHandler:
         self.last_thought_text += clean_chunk
 
         if self.verbose_thought:
-            if self.thinking_live is not None:
-                try:
-                    self.thinking_live.stop()
-                except Exception:
-                    pass
-                self.thinking_live = None
+            self._flush_thought()
             console.print(f"[dim italic #8be9fd]{clean_chunk}[/dim italic #8be9fd]", end="")
 
     def on_content(self, chunk: str):

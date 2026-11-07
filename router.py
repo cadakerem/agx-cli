@@ -196,7 +196,22 @@ class LLMRouter:
             if "openai/gpt-oss-120b" not in candidate_models:
                 candidate_models.append("openai/gpt-oss-120b")
         elif self.current_model == "auto":
-            primary_model, route_reason = classify_intent(last_user_prompt)
+            # Estimate total token size of full messages history (content + tool payloads)
+            total_chars = 0
+            for m in messages:
+                total_chars += len(str(m.get("content", "") or ""))
+                if "tool_calls" in m and isinstance(m["tool_calls"], list):
+                    for tc in m["tool_calls"]:
+                        fn = tc.get("function", {})
+                        total_chars += len(str(fn.get("arguments", "") or ""))
+            est_tokens = total_chars // 4
+
+            if est_tokens > 7000:
+                # Context exceeds Groq 8k TPM limit: proactively route to 1M context model
+                primary_model = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+                route_reason = "Multi-Tool Large Context (1M OpenRouter Nemotron 550B Free)"
+            else:
+                primary_model, route_reason = classify_intent(last_user_prompt)
             if "deep reasoning" in route_reason.lower() or "high cot" in route_reason.lower():
                 self.current_effort = "high"
             elif primary_model == "gemini/gemini-3.8-flash":

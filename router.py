@@ -403,7 +403,24 @@ class LLMRouter:
 
             except Exception as e:
                 last_error = e
+                err_str = str(e).lower()
                 logger.error(f"Inference failed on {model_id} ({provider}): {e}")
+
+                if on_route_selected:
+                    if "429" in err_str or "rate limit" in err_str or "quota" in err_str or "tokens per minute" in err_str:
+                        reason = f"Rate limit (429) on {provider}"
+                    elif "timeout" in err_str or "timed out" in err_str:
+                        reason = f"Timeout on {provider}"
+                    else:
+                        reason = f"{provider} failed ({type(e).__name__})"
+
+                    try:
+                        next_idx = candidate_models.index(model_id) + 1
+                        if next_idx < len(candidate_models):
+                            next_model = candidate_models[next_idx]
+                            on_route_selected(next_model, f"Switching: {reason}")
+                    except Exception:
+                        pass
                 continue
 
         raise RouterError(f"All configured model fallbacks failed. Last error: {last_error}")

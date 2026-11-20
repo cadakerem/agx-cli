@@ -1088,36 +1088,75 @@ class UIStreamHandler:
         self.tool_start_time: float = 0
         self.current_tool_name: str = ""
         self.current_tool_detail: str = ""
+        self.tool_verb: str = ""
+        self.thinking_status: str = "Thinking..."
         self.thinking_stop_event = threading.Event()
         self.thinking_thread: Optional[threading.Thread] = None
+        self.tool_stop_event = threading.Event()
+        self.tool_thread: Optional[threading.Thread] = None
         self.streamer = MarkdownStreamer(console)
 
     def on_route_selected(self, model_id: str, reason: str):
-        if "fallback" in reason.lower():
-            console.print(f"[bold yellow]⚠️ Primary model failed. Falling back to:[/bold yellow] [bold cyan]{model_id}[/bold cyan] [dim]({reason})[/dim]")
+        if "fallback" in reason.lower() or "switch" in reason.lower() or "limit" in reason.lower():
+            if self.thinking_thread and self.thinking_thread.is_alive():
+                self.update_status(f"⚠️ {reason} -> {model_id}")
+            else:
+                console.print(f"[bold yellow]⚠️ Primary model failed. Falling back to:[/bold yellow] [bold cyan]{model_id}[/bold cyan] [dim]({reason})[/dim]")
 
     def on_attached_files(self, files: List[str]):
         file_list = ", ".join(files)
         console.print(f"[bold cyan]● Loaded context from:[/bold cyan] [dim]{file_list}[/dim]")
 
+    def update_status(self, new_status: str):
+        """Dynamically updates the live thinking status message (e.g. rate limit, fallback, retry)."""
+        self.thinking_status = new_status
+
+    def _run_thinking_pulse(self):
+        # Pulsing circle: dot expands and shrinks with breathing colors (identical to Antigravity UI)
+        frames = [
+            ("·", (98, 114, 164)),
+            ("•", (139, 233, 253)),
+            ("●", (189, 147, 249)),
+            ("◉", (255, 121, 198)),
+            ("●", (189, 147, 249)),
+            ("•", (139, 233, 253)),
+        ]
+        idx = 0
+        while not self.thinking_stop_event.is_set():
+            char, (r, g, b) = frames[idx % len(frames)]
+            elapsed = time.time() - (self.thought_start_time or time.time())
+            try:
+                sys.stdout.write(f"\r\033[K\033[1;38;2;{r};{g};{b}m{char}\033[0m \033[1;38;2;229;192;123m{self.thinking_status}\033[0m \033[2m({elapsed:.1f}s)\033[0m")
+                sys.stdout.flush()
+            except Exception:
+                break
+            idx += 1
+            time.sleep(0.08)
+
     def start_thinking(self):
         """Called immediately when router initiates inference to provide live feedback."""
+        self._flush_thought()
+        self._flush_tool()
         self.thought_start_time = time.time()
+        self.thinking_status = "Thinking..."
         self.thinking_stop_event.clear()
         self.thought_rendered = True
 
-        try:
-            sys.stdout.write("\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m\n")
-            sys.stdout.flush()
-        except Exception:
-            pass
-        self.thinking_thread = None
+        if sys.stdout.isatty():
+            self.thinking_thread = threading.Thread(target=self._run_thinking_pulse, daemon=True)
+            self.thinking_thread.start()
+        else:
+            try:
+                sys.stdout.write("\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThinking...\033[0m\n")
+                sys.stdout.flush()
+            except Exception:
+                pass
 
     def _flush_thought(self):
         self.thinking_stop_event.set()
         if self.thinking_thread:
             try:
-                self.thinking_thread.join(timeout=0.3)
+                self.thinking_thread.join(timeout=0.25)
             except Exception:
                 pass
             self.thinking_thread = None
@@ -1125,13 +1164,26 @@ class UIStreamHandler:
         if self.thought_start_time is not None:
             duration = max(0.1, time.time() - self.thought_start_time)
             try:
-                sys.stdout.write(f"\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
-                sys.stdout.flush()
+                if sys.stdout.isatty():
+                    sys.stdout.write(f"\r\033[K\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
+                    sys.stdout.flush()
+                else:
+                    sys.stdout.write(f"\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
+                    sys.stdout.flush()
             except Exception:
                 console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
             self.reasoning_buffer = ""
             self.thought_start_time = None
             self.thought_rendered = False
+
+    def _flush_tool(self):
+        self.tool_stop_event.set()
+        if self.tool_thread:
+            try:
+                self.tool_thread.join(timeout=0.25)
+            except Exception:
+                pass
+            self.tool_thread = None
 
     def on_reasoning(self, chunk: str):
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
@@ -1155,8 +1207,30 @@ class UIStreamHandler:
     def on_tool_delta(self, name: str, chunk: str, full_args: str):
         self._flush_thought()
 
+    def _run_tool_pulse(self):
+        frames = [
+            ("·", (255, 184, 108)),
+            ("•", (255, 184, 108)),
+            ("●", (255, 215, 0)),
+            ("◉", (255, 255, 255)),
+            ("●", (255, 215, 0)),
+            ("•", (255, 184, 108)),
+        ]
+        idx = 0
+        while not self.tool_stop_event.is_set():
+            char, (r, g, b) = frames[idx % len(frames)]
+            elapsed = time.time() - (self.tool_start_time or time.time())
+            try:
+                sys.stdout.write(f"\r\033[K\033[1;38;2;{r};{g};{b}m{char}\033[0m \033[1;38;2;255;184;108m{self.tool_verb}\033[0m \033[37m{self.current_tool_detail}\033[0m \033[2m({elapsed:.1f}s)\033[0m")
+                sys.stdout.flush()
+            except Exception:
+                break
+            idx += 1
+            time.sleep(0.08)
+
     def on_tool_start(self, name: str, args: dict):
         self._flush_thought()
+        self._flush_tool()
         self.tool_start_time = time.time()
         self.current_tool_name = name
 
@@ -1197,10 +1271,17 @@ class UIStreamHandler:
         if len(short_detail) > 75:
             short_detail = short_detail[:72] + "..."
         self.current_tool_detail = short_detail
+        self.tool_verb = verb
 
-        console.print(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]")
+        self.tool_stop_event.clear()
+        if sys.stdout.isatty():
+            self.tool_thread = threading.Thread(target=self._run_tool_pulse, daemon=True)
+            self.tool_thread.start()
+        else:
+            console.print(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]")
 
     def on_tool_finish(self, name: str, result: str):
+        self._flush_tool()
         duration = max(0.1, time.time() - self.tool_start_time)
         detail = self.current_tool_detail
 
@@ -1232,6 +1313,13 @@ class UIStreamHandler:
             dot_color = "bold green"
             verb = "Done"
 
+        if sys.stdout.isatty():
+            try:
+                sys.stdout.write("\r\033[K")
+                sys.stdout.flush()
+            except Exception:
+                pass
+
         console.print(f"[{dot_color}]●[/{dot_color}] [bold #e5c07b]{verb}[/bold #e5c07b] [dim]{detail} ({duration:.1f}s)[/dim]")
 
         # If tool returned an explicit error, show a brief dim red hint
@@ -1242,7 +1330,10 @@ class UIStreamHandler:
 
     def finish_turn(self):
         self._flush_thought()
+        self._flush_tool()
         self.streamer.flush()
+        sys.stdout.write("\n")
+        sys.stdout.flush()
         sys.stdout.write("\n")
         sys.stdout.flush()
 

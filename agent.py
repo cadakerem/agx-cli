@@ -12,7 +12,7 @@ from config import DEFAULT_MODEL
 from router import LLMRouter, RouterError
 from tools import TOOL_SCHEMAS, execute_tool
 from safety import is_critical_action, ask_confirmation_terminal, should_require_approval
-from symlinks import get_system_rules, build_skills_summary
+from symlinks import get_system_rules, build_skills_summary, KEYWORD_TRIGGERS
 from usage import TRACKER
 from ui import sanitize_surrogates
 from rich.console import Console
@@ -283,12 +283,12 @@ class Agent:
         else:
             return "available"
 
-    def build_system_prompt(self, force_refresh: bool = False) -> str:
-        if self._system_prompt_cache and not force_refresh:
+    def build_system_prompt(self, force_refresh: bool = False, query: str = "") -> str:
+        if self._system_prompt_cache and not force_refresh and not query:
             return self._system_prompt_cache
 
         rules = get_system_rules()
-        skills = build_skills_summary()
+        skills = build_skills_summary(context_query=query)
         portfolio = scan_hafiza_projects(self.workspace)
         current_time = datetime.now().isoformat()
         os_sys = platform.system()
@@ -606,6 +606,11 @@ Active Workspace: {self.workspace}
 
     def add_user_message(self, text: str) -> List[str]:
         text = sanitize_surrogates(text)
+        q = text.lower()
+        if any(any(kw in q for kw in kws) for kws in KEYWORD_TRIGGERS.values()):
+            if self.messages and self.messages[0].get("role") == "system":
+                self.messages[0]["content"] = self.build_system_prompt(force_refresh=True, query=text)
+
         attached_files, attached_blocks = resolve_attached_files(text, self.workspace)
         if attached_blocks:
             full_content = f"<ATTACHED_FILE_CONTEXTS>\n{attached_blocks}\n</ATTACHED_FILE_CONTEXTS>\n\n{text}"

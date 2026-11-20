@@ -49,5 +49,28 @@ class TestSymlinksAndSkills(unittest.TestCase):
                 self.assertIn("Available skills:", summary)
                 self.assertIn("test-skill", summary)
 
+    def test_dynamic_skills_router_categorization(self):
+        # Create multiple skills to trigger dynamic router
+        names = ["writing-plans", "agent-browser", "yahoo-finance", "frontend-design", "obsidian-markdown", "skill-a", "skill-b"]
+        for n in names:
+            s_dir = Path(self.test_dir) / n
+            s_dir.mkdir(parents=True, exist_ok=True)
+            (s_dir / "SKILL.md").write_text(f"---\nname: {n}\ndescription: Test description for {n}\n---\n# Content", encoding="utf-8")
+
+        with patch("symlinks.SKILLS_DIR", Path(self.test_dir)):
+            with patch("pathlib.Path.home", return_value=Path(self.test_dir)):
+                # Default query (core skills active)
+                summary_def = build_skills_summary()
+                self.assertIn("writing-plans", summary_def)
+                self.assertIn("On-Demand Specialized Skills", summary_def)
+
+                # Contextual query for browser
+                summary_web = build_skills_summary(context_query="web sitesini tara ve linkleri topla")
+                self.assertIn("agent-browser", summary_web)
+
+                # Contextual query for finance
+                summary_fin = build_skills_summary(context_query="borsa hisse fiyatlarını analiz et")
+                self.assertIn("yahoo-finance", summary_fin)
+
 if __name__ == "__main__":
     unittest.main()

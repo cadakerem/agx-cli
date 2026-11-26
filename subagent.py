@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Optional, Callable, Dict, Any, List
 from tools import tool_read_file, tool_list_dir, tool_run_command, tool_search_web, tool_fetch_url, tool_search_files, SUBAGENT_SCHEMAS
 
@@ -106,14 +107,27 @@ def run_subagent(
                     preview = str(args.get("path") or args.get("command") or "")[:45]
                     on_progress(f"Sub-Agent [{role}] {name}: {preview}")
 
+                use_ws = bool(workspace and workspace != ".")
+                if use_ws:
+                    try:
+                        use_ws = Path(workspace).resolve() != Path.cwd().resolve()
+                    except Exception:
+                        use_ws = True
+
                 if name == "read_file":
-                    res = tool_read_file(
-                        path=args.get("path"),
-                        start_line=args.get("start_line"),
-                        end_line=args.get("end_line")
-                    )
+                    rf_kwargs = {
+                        "path": args.get("path"),
+                        "start_line": args.get("start_line"),
+                        "end_line": args.get("end_line"),
+                    }
+                    if use_ws:
+                        rf_kwargs["workspace"] = workspace
+                    res = tool_read_file(**rf_kwargs)
                 elif name == "list_dir":
-                    res = tool_list_dir(path=args.get("path", "."))
+                    ld_kwargs = {"path": args.get("path", ".")}
+                    if use_ws:
+                        ld_kwargs["workspace"] = workspace
+                    res = tool_list_dir(**ld_kwargs)
                 elif name == "run_command":
                     cmd = (args.get("command") or "").strip()
                     # Enforce strict read-only command sandbox for sub-agents
@@ -131,13 +145,23 @@ def run_subagent(
                     if is_crit or is_mutation:
                         res = f"Error: Sub-agents are restricted to read-only/inspection tasks. Destructive or mutating command blocked: '{cmd}'"
                     else:
-                        res = tool_run_command(command=cmd)
+                        rc_kwargs = {"command": cmd}
+                        if use_ws:
+                            rc_kwargs["cwd"] = workspace
+                        res = tool_run_command(**rc_kwargs)
                 elif name == "search_web":
                     res = tool_search_web(query=args.get("query", ""), max_results=args.get("max_results", 5))
                 elif name == "fetch_url":
                     res = tool_fetch_url(url=args.get("url", ""), max_length=args.get("max_length", 4000))
                 elif name == "search_files":
-                    res = tool_search_files(pattern=args.get("pattern", ""), path=args.get("path", workspace), max_matches=args.get("max_matches", 30))
+                    sf_kwargs = {
+                        "pattern": args.get("pattern", ""),
+                        "path": args.get("path", "." if use_ws else workspace),
+                        "max_matches": args.get("max_matches", 30),
+                    }
+                    if use_ws:
+                        sf_kwargs["workspace"] = workspace
+                    res = tool_search_files(**sf_kwargs)
                 else:
                     res = f"Error: Tool '{name}' is strictly disallowed for read-only sub-agents."
 

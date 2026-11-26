@@ -7,7 +7,7 @@
 [![Nvidia NIM](https://img.shields.io/badge/Nvidia%20Cloud-Nemotron%20550B-76B900?logo=nvidia&logoColor=white)](https://build.nvidia.com/)
 [![OpenRouter](https://img.shields.io/badge/OpenRouter-Free%20Community%20Tier-6366F1?logo=openrouter&logoColor=white)](https://openrouter.ai/)
 [![Telegram](https://img.shields.io/badge/Telegram%20Remote-Dual--Screen-26A5E4?logo=telegram&logoColor=white)](https://telegram.org/)
-[![Tests](https://img.shields.io/badge/Tests-112%2F112%20Passing-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
+[![Tests](https://img.shields.io/badge/Tests-151%20Suite%20(150%20Pass%2C%201%20Unix--Only%20Skip)-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **AGX** is an elite, high-throughput autonomous CLI pair-programming agent replicating and expanding upon the **Google Antigravity (`agy`)** terminal experience with zero API cost. Engineered with a multi-cloud smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), Antigravity-style arrow key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input and Microsoft Edge Neural voice synthesis.
@@ -110,7 +110,7 @@
        │                     Tool Dispatcher                     │
        │  read_file | write_file | edit_file | run_command       │
        │  manage_task | git_diff | search_files | search_web     │
-       │  fetch_url | list_dir | invoke_subagent                 │
+       │  fetch_url | list_dir | invoke_subagent | update_steps  │
        └─────────────────────────────────────────────────────────┘
 ```
 
@@ -124,7 +124,7 @@
 | **2** | `openai/gpt-oss-120b` | Groq LPU | 120B | 250+ tok/s • Ultra-Fast | 1,000 Requests/day (Resets 24h) |
 | **3** | `nvidia/nemotron-3-ultra-550b-a55b` | Nvidia NIM | 550B MoE | Heavy Architecture & Deep Logic | 1,000 Dev Credits (Shielded) |
 | **4** | `qwen/qwen3.8-27b` | Groq LPU | 27B | 300+ tok/s • Instant Code | 1,000 Requests/day (Resets 24h) |
-| **5** | `nvidia/nemotron-3-nano-omni-30b-a30b` | Nvidia NIM | 30B | Fast Chain-of-Thought | 1,000 Dev Credits Pool |
+| **5** | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` | Nvidia NIM | 30B | Fast Chain-of-Thought | 1,000 Dev Credits Pool |
 | **6** | `gemini/gemini-3.8-flash` | Google Cloud | Flash | **1M Context** • Tunable Effort | 1,500 Requests/day (Resets 24h) |
 | **7** | `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`| OpenRouter | 550B MoE | Open-Source MoE Reasoning | 200 Requests/day (:free pool) |
 | **8** | `openrouter/google/gemma-4-31b-it:free` | OpenRouter | 31B | Fast Instruction Following | 200 Requests/day (:free pool) |
@@ -178,6 +178,9 @@ agx
 # Launch targeting a specific workspace folder
 agx -w /path/to/my/project
 
+# Launch with extended reasoning effort level
+agx -m gemini --effort xhigh
+
 # Fully autonomous mode (Auto-Approve / YOLO)
 agx -y
 
@@ -217,15 +220,19 @@ agy-free
 | `/test-loop [cmd]`| `/loop`, `/tdd` | Run test suite and autonomously repair failures in a loop |
 | `/usage` | `/u`, `/usa` | View quota block bars, rate limit countdowns, and TTFT/speed metrics |
 | `/thought` | `/th` | Expand and inspect the reasoning steps of the last answer |
+| `/thinking [on\|off]` | `/think` | Toggle live chain-of-thought streaming visibility at runtime |
+| `/queue` | `/q` | View pending prompts queued while an active turn is running |
+| `/clear-queue` | `/cq` | Clear all pending prompts from the prompt queue |
+| `/stop` | `/cancel`, `/abort` | Cancel the active streaming/tool turn mid-flight and clear queued prompts |
 | `/export [pr]` | `/exp` | Export session log to Markdown report or GitHub PR summary |
-| `/skills` | `/sk` | List all dynamic agent skills (symlinked from Obsidian AI-Brain) |
+| `/skills` | `/sk` | List all dynamic agent skills (with `~/.gemini` priority over `~/.agents`) |
 | `/<skill-name>` | | Direct invocation of specialized agent skills (e.g. `/code-review`) |
 | `/rules` | `/ru` | Display active global operating rules loaded from `Rules.md` |
 | `/sessions` | `/ses`, `/session`| List saved conversation sessions across all workspaces |
 | `/resume [id]` | `/res` | Restore previous session state from JSONL storage |
 | `/history` | `/hi`, `/hist` | View interactive session message log table |
 | `/clear` | `/cls`, `/cl` | Clear console screen and initialize a clean conversation turn |
-| `/exit` | `/quit`, `/q` | Exit AGX session safely saving all state (double Ctrl+C protected) |
+| `/exit` | `/quit` | Exit AGX session safely saving all state (double Ctrl+C protected) |
 
 ---
 
@@ -314,12 +321,15 @@ You can control AGX directly from Telegram chat:
 | `fetch_url` | `url`, `max_length` | Fetches web pages and extracts clean, sanitized Markdown text. |
 | `invoke_subagent`| `task`, `role` | Delegates research to Gemini 1M or Qwen 27B sub-agent (0 credits). |
 | `list_dir` | `path` | Lists files and subdirectories with sizes and type indicators. |
+| `update_steps` | `steps` | Displays and auto-hides a live step progress checklist above the prompt. |
+| `github` | `action`, `title`, `body` | Interacts with GitHub issues and PRs in the workspace via `gh`. |
+| `obsidian_write` | `title`, `content`, `mode` | Writes or appends Markdown notes inside Obsidian `AI-Hafıza`. |
 
 ---
 
 ## 🧪 Test Coverage & Verification
 
-AGX enforces strict Test-Driven Development with **93 comprehensive unit tests**:
+AGX enforces strict Test-Driven Development with **151 comprehensive unit tests** (150 passed, 1 Unix/Linux-only PTY test skipped on Windows):
 
 ```bash
 python -m unittest discover -s . -p "test_*.py"
@@ -330,16 +340,22 @@ python -m unittest discover -s . -p "test_*.py"
 | `test_approval_modes.py` | 9 | Safe, YOLO/Auto, and Strict security modes & confirmation policies |
 | `test_compact.py` | 8 | Manual & autonomous context compression without prompt corruption |
 | `test_config_keys.py` | 9 | 7-tier hierarchical credential resolution & key persistence |
-| `test_providers.py` | 7 | Multi-cloud endpoints, effort toggling, key normalization & dynamic filtering |
+| `test_pacer.py` | 4 | Inline Markdown escaping, headings, dividers & syntax highlighting |
+| `test_phase1_ui_fixes.py` | 12 | Live layout status, confirmation yield, cancellation, pacer & toolbar bounds |
+| `test_phase2_parity_hardening.py` | 10 | `/thinking`, `update_steps`, buffered tables, `-w` workspace & SSRF/path safety |
+| `test_prompt_queue.py` | 17 | Persistent framed prompt, concurrent queue, `/stop`, ripgrep & surrogates |
+| `test_providers.py` | 11 | Multi-cloud endpoints, effort toggling, key normalization & dynamic filtering |
 | `test_remote.py` | 13 | Telegram dual-screen bridge, Groq Whisper STT & Edge Neural Voice TTS |
 | `test_resize_layout.py` | 2 | Terminal resize stability, prompt layout integrity & PTY cycle safety |
-| `test_safety.py` | 11 | Unified diff previews, command interception & Antigravity double Ctrl+C |
+| `test_safety.py` | 12 | Unified diff previews, command interception & Antigravity double Ctrl+C |
 | `test_search_files.py` | 7 | High-speed regex workspace indexing & noise filtering |
-| `test_subagent.py` | 6 | Read-only sandboxing, multi-file audit routing & credit shield |
+| `test_subagent.py` | 7 | Read-only sandboxing, multi-file audit routing & credit shield |
+| `test_symlinks.py` | 4 | Dynamic intent-aware skill loader & `Rules.md` injection |
 | `test_tasks.py` | 7 | Daemon process execution, log streaming & tree kill signals |
 | `test_test_loop.py` | 3 | Autonomous test-and-repair loop cycles & failure healing |
-| `test_usage.py` | 5 | Unicode block bars, rate limit countdowns & dynamic provider quotas |
-| `test_web_tools.py` | 6 | Zero-cost DuckDuckGo search & clean web document extraction |
+| `test_ui_pulse.py` | 3 | Pulsing thinking dot lifecycle, tool ticker & route fallback updates |
+| `test_usage.py` | 6 | Unicode block bars, rate limit countdowns & dynamic provider quotas |
+| `test_web_tools.py` | 7 | Zero-cost DuckDuckGo search & clean web document extraction |
 
 ---
 

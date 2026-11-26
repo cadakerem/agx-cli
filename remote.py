@@ -485,15 +485,8 @@ class TelegramRemoteBridge:
                 models_msg = "\n".join(lines)
                 self.client.send_message(chat_id, models_msg)
             else:
-                from cli import resolve_model_argument
-                parts = arg.strip().split()
-                effort = None
-                if len(parts) > 1 and parts[-1].lower() in ["low", "medium", "high"]:
-                    effort = parts[-1].lower()
-                    model_query = " ".join(parts[:-1])
-                else:
-                    model_query = arg
-                target = resolve_model_argument(model_query)
+                from cli import parse_model_and_effort
+                target, effort = parse_model_and_effort(arg)
                 self.agent.router.set_model(target, effort=effort)
                 self.agent.last_resolved_model = target if target != "auto" else None
                 new_name = self.agent.get_model_display_name()
@@ -573,17 +566,19 @@ class TelegramRemoteBridge:
                 )
 
             if KEYS.get("GEMINI_API_KEY"):
+                gem_rem, gem_limit, gem_pct = TRACKER.get_provider_quota("gemini")
                 sections.append(
                     "*GEMINI MODELS*\n"
                     "• Daily Requests (Resets in 24h):\n"
-                    f"`[{_tg_bar(100.0)}] 100.00%` (1,500 RPD)\n"
+                    f"`[{_tg_bar(gem_pct)}] {gem_pct:6.2f}%` ({gem_rem:,}/{gem_limit:,} RPD)\n"
                 )
 
             if KEYS.get("OPENROUTER_API_KEY"):
+                or_rem, or_limit, or_pct = TRACKER.get_provider_quota("openrouter")
                 sections.append(
                     "*OPENROUTER (:free)*\n"
                     "• Daily Requests (Resets in 24h):\n"
-                    f"`[{_tg_bar(100.0)}] 100.00%` (200 RPD)\n"
+                    f"`[{_tg_bar(or_pct)}] {or_pct:6.2f}%` ({or_rem:,}/{or_limit:,} RPD)\n"
                 )
 
             if KEYS.get("MISTRAL_API_KEY"):
@@ -1033,6 +1028,7 @@ class TelegramRemoteBridge:
                 return self.request_approval(chat_id, t_name, t_args, t_reason, risk_level=t_risk)
 
             try:
+                self.agent.is_busy = True
                 answer, model_used, dur, tokens = self.agent.run_turn(
                     user_input=prompt,
                     on_content=on_content,
@@ -1073,6 +1069,8 @@ class TelegramRemoteBridge:
                 handler.finish_turn()
                 console.print(f"[bold red]Error in remote turn:[/bold red] {e}\n")
                 self.client.send_message(chat_id, f"❌ *Turn Error*: `{e}`")
+            finally:
+                self.agent.is_busy = False
 
         finally:
             if hasattr(self.agent, "turn_lock"):

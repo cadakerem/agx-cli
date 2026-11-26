@@ -408,3 +408,4 @@ VERIFIED_CODING_MODELS = [
 ]
 
 DEFAULT_MODEL = "auto"
+SUPPORTED_EFFORTS = ("low", "medium", "high", "xhigh", "max")

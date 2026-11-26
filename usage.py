@@ -36,7 +36,7 @@ def get_configured_keys() -> Dict[str, Any]:
         return {}
 
 USAGE_FILE = Path.home() / ".agx" / "usage.json"
-console = Console()
+console = Console(legacy_windows=False)
 
 class UsageTracker:
     def __init__(self):
@@ -182,6 +182,15 @@ class UsageTracker:
         except Exception:
             pass
 
+    def get_provider_quota(self, provider: str) -> Tuple[int, int, float]:
+        """Returns (remaining, limit, percentage) for daily quota providers ('gemini', 'openrouter')."""
+        limits = {"gemini": 1500, "openrouter": 200}
+        limit = limits.get(provider, 1000)
+        used = self.data.get("providers", {}).get(provider, {}).get("requests", 0)
+        rem = max(0, limit - used)
+        pct = (rem / limit * 100.0) if limit > 0 else 100.0
+        return rem, limit, pct
+
     def _format_quota_block(self, label: str, percent: float, refresh_text: str, bar_len: int = 44) -> List[str]:
         percent = max(0.0, min(100.0, float(percent)))
         filled_len = int(round((percent / 100.0) * bar_len))
@@ -268,11 +277,7 @@ class UsageTracker:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
             body.append("🔵 [bold blue]GOOGLE GEMINI CLOUD[/bold blue] [dim](gemini-3.8-flash, gemini-pro)[/dim]\n")
 
-            gem_stats = self.data.get("providers", {}).get("gemini", {})
-            gem_used = gem_stats.get("requests", 0)
-            gem_limit = 1500
-            gem_rem = max(0, gem_limit - gem_used)
-            gem_pct = (gem_rem / gem_limit * 100.0) if gem_limit > 0 else 100.0
+            gem_rem, gem_limit, gem_pct = self.get_provider_quota("gemini")
 
             body.extend(self._format_quota_block(
                 "Daily Request Limit Remaining (RPD)",
@@ -294,11 +299,7 @@ class UsageTracker:
                 body.append("\n  " + "─" * min(bar_len + 16, cols - 16) + "\n")
             body.append("🌐 [bold cyan]OPENROUTER CLOUD (:free models)[/bold cyan] [dim](nemotron-550b:free, gemma-4-31b:free)[/dim]\n")
 
-            or_stats = self.data.get("providers", {}).get("openrouter", {})
-            or_used = or_stats.get("requests", 0)
-            or_limit = 200
-            or_rem = max(0, or_limit - or_used)
-            or_pct = (or_rem / or_limit * 100.0) if or_limit > 0 else 100.0
+            or_rem, or_limit, or_pct = self.get_provider_quota("openrouter")
 
             or_refresh = f"Refreshes in 24h • {or_rem:,} / {or_limit:,} requests remaining" if or_rem < or_limit else f"Refreshes in 24h • {or_limit:,} Requests / day • Quota available"
 

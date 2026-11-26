@@ -94,10 +94,22 @@ def classify_intent(prompt: str) -> Tuple[str, str]:
 class RouterError(Exception):
     pass
 
+def _close_stream_if_cancelled(stream: Any, should_cancel: Optional[Callable[[], bool]]) -> bool:
+    if should_cancel and should_cancel():
+        if hasattr(stream, "close"):
+            try:
+                stream.close()
+            except Exception:
+                pass
+        return True
+    return False
+
+
 class LLMRouter:
     def __init__(self, current_model: str = "auto"):
         self.current_model = current_model
         self.current_effort: Optional[str] = None
+        self.pinned_effort: Optional[str] = None
         self.clients: Dict[str, OpenAI] = {}
         self._init_clients()
 
@@ -160,14 +172,21 @@ class LLMRouter:
     def set_model(self, model_id: str, effort: Optional[str] = None) -> bool:
         self.current_model = model_id
         if effort:
-            self.current_effort = effort
+            self.current_effort = effort.lower().strip()
+            self.pinned_effort = self.current_effort
+        elif "xhigh" in model_id.lower():
+            self.current_effort = "xhigh"
+            self.pinned_effort = "xhigh"
         elif "high" in model_id.lower():
             self.current_effort = "high"
+            self.pinned_effort = "high"
         elif "gemini" in model_id.lower():
+            self.pinned_effort = None
             if not getattr(self, "current_effort", None):
                 self.current_effort = "low"
         else:
             self.current_effort = None
+            self.pinned_effort = None
         return True
 
     def stream_completion(
@@ -178,13 +197,16 @@ class LLMRouter:
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
-        model_override: Optional[str] = None
+        model_override: Optional[str] = None,
+        should_cancel: Optional[Callable[[], bool]] = None
     ) -> Tuple[str, str, List[Dict[str, Any]], str]:
         last_user_prompt = ""
         for m in reversed(messages):
             if m.get("role") == "user":
                 last_user_prompt = m.get("content", "")
                 break
+
+        tools_tokens = (len(json.dumps(tools)) // 4) if tools else 0
 
         if model_override:
             primary_model = model_override
@@ -196,7 +218,7 @@ class LLMRouter:
             if "openai/gpt-oss-120b" not in candidate_models:
                 candidate_models.append("openai/gpt-oss-120b")
         elif self.current_model == "auto":
-            # Estimate total token size of full messages history (content + tool payloads)
+            # Estimate total token size of full messages history + tool schemas
             total_chars = 0
             for m in messages:
                 total_chars += len(str(m.get("content", "") or ""))
@@ -204,7 +226,7 @@ class LLMRouter:
                     for tc in m["tool_calls"]:
                         fn = tc.get("function", {})
                         total_chars += len(str(fn.get("arguments", "") or ""))
-            est_tokens = total_chars // 4
+            est_tokens = (total_chars // 4) + tools_tokens
 
             if est_tokens > 7000:
                 # Context exceeds Groq 8k TPM limit: proactively route to 1M context model
@@ -212,10 +234,16 @@ class LLMRouter:
                 route_reason = "Multi-Tool Large Context (1M OpenRouter Nemotron 550B Free)"
             else:
                 primary_model, route_reason = classify_intent(last_user_prompt)
-            if "deep reasoning" in route_reason.lower() or "high cot" in route_reason.lower():
+
+            pinned_effort = getattr(self, "pinned_effort", None)
+            if pinned_effort:
+                self.current_effort = pinned_effort
+            elif "deep reasoning" in route_reason.lower() or "high cot" in route_reason.lower():
                 self.current_effort = "high"
             elif primary_model == "gemini/gemini-3.8-flash":
                 self.current_effort = "low"
+            else:
+                self.current_effort = None
             if on_route_selected:
                 on_route_selected(primary_model, route_reason)
             candidate_models = [primary_model]
@@ -256,7 +284,11 @@ class LLMRouter:
                         candidate_models.append(m["id"])
 
         last_error = None
+        last_failure_reason: Optional[str] = None
         for model_id in candidate_models:
+            if should_cancel and should_cancel():
+                break
+
             provider = self.get_provider_for_model(model_id)
             client = self.clients.get(provider)
             if not client:
@@ -264,7 +296,8 @@ class LLMRouter:
                 continue
 
             if model_id != primary_model and on_route_selected:
-                on_route_selected(model_id, f"Fallback from {primary_model}")
+                reason_suffix = f" ({last_failure_reason})" if last_failure_reason else ""
+                on_route_selected(model_id, f"Fallback from {primary_model}{reason_suffix}")
 
             logger.info(f"Attempting inference with: {model_id} via {provider}")
             try:
@@ -301,12 +334,13 @@ class LLMRouter:
                     "model": api_model,
                     "messages": clean_messages,
                     "temperature": 0.2,
-                    "max_tokens": 4096,
+                    "max_tokens": 8192,
                     "stream": True
                 }
                 if provider == "gemini":
-                    effort = self.current_effort or ("high" if "high" in model_id.lower() else "low")
-                    kwargs["reasoning_effort"] = effort
+                    raw_effort = self.current_effort or ("high" if "high" in model_id.lower() else "low")
+                    # Map extended effort levels cleanly if Gemini OpenAI endpoint expects low/medium/high
+                    kwargs["reasoning_effort"] = "high" if raw_effort in ("xhigh", "max") else raw_effort
                 if tools:
                     kwargs["tools"] = tools
                     kwargs["tool_choice"] = "auto"
@@ -323,7 +357,11 @@ class LLMRouter:
 
                 stream = raw_response.parse()
 
+                cancelled = False
                 for chunk in stream:
+                    if _close_stream_if_cancelled(stream, should_cancel):
+                        cancelled = True
+                        break
                     if not chunk.choices:
                         continue
                     delta = chunk.choices[0].delta
@@ -366,25 +404,31 @@ class LLMRouter:
                                         tool_calls_map[idx]["arguments"]
                                     )
 
+                    if _close_stream_if_cancelled(stream, should_cancel):
+                        cancelled = True
+                        break
+
                 final_tool_calls = []
-                for idx in sorted(tool_calls_map.keys()):
-                    item = tool_calls_map[idx]
-                    try:
-                        args = json.loads(item["arguments"]) if item["arguments"] else {}
-                    except Exception:
-                        args = {"raw_arguments": item["arguments"]}
-                    final_tool_calls.append({
-                        "id": item["id"],
-                        "name": item["name"],
-                        "arguments": args
-                    })
+                if not cancelled:
+                    for idx in sorted(tool_calls_map.keys()):
+                        item = tool_calls_map[idx]
+                        try:
+                            args = json.loads(item["arguments"]) if item["arguments"] else {}
+                        except Exception:
+                            args = {"raw_arguments": item["arguments"]}
+                        final_tool_calls.append({
+                            "id": item["id"],
+                            "name": item["name"],
+                            "arguments": args
+                        })
 
                 t_end = time.time()
                 ttft_ms = max(1.0, ((t_first_token or t_end) - t_start) * 1000.0)
                 total_duration = max(0.001, t_end - t_start)
                 gen_duration = max(0.001, t_end - (t_first_token or t_start))
 
-                est_prompt_tokens = max(1, len(last_user_prompt) // 4)
+                msg_chars = sum(len(str(m.get("content", "") or "")) for m in clean_messages)
+                est_prompt_tokens = max(1, (msg_chars // 4) + tools_tokens)
                 est_completion_tokens = max(1, (len(full_content) + len(full_reasoning)) // 4)
                 tok_per_sec = est_completion_tokens / gen_duration
 
@@ -406,14 +450,15 @@ class LLMRouter:
                 err_str = str(e).lower()
                 logger.error(f"Inference failed on {model_id} ({provider}): {e}")
 
-                if on_route_selected:
-                    if "429" in err_str or "rate limit" in err_str or "quota" in err_str or "tokens per minute" in err_str:
-                        reason = f"Rate limit (429) on {provider}"
-                    elif "timeout" in err_str or "timed out" in err_str:
-                        reason = f"Timeout on {provider}"
-                    else:
-                        reason = f"{provider} failed ({type(e).__name__})"
+                if "429" in err_str or "rate limit" in err_str or "quota" in err_str or "tokens per minute" in err_str:
+                    reason = f"Rate limit (429) on {provider}"
+                elif "timeout" in err_str or "timed out" in err_str:
+                    reason = f"Timeout on {provider}"
+                else:
+                    reason = f"{provider} failed ({type(e).__name__})"
+                last_failure_reason = reason
 
+                if on_route_selected:
                     try:
                         next_idx = candidate_models.index(model_id) + 1
                         if next_idx < len(candidate_models):
@@ -422,5 +467,8 @@ class LLMRouter:
                     except Exception:
                         pass
                 continue
+
+        if should_cancel and should_cancel():
+            return "", "", [], primary_model
 
         raise RouterError(f"All configured model fallbacks failed. Last error: {last_error}")

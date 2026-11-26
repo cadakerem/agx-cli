@@ -16,11 +16,12 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.box import ROUNDED
 
-from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS, save_api_key, mask_key
+from config import DEFAULT_MODEL, VERIFIED_CODING_MODELS, SUPPORTED_EFFORTS, save_api_key, mask_key
 from router import LLMRouter
 from agent import Agent
 from symlinks import load_skills
 from usage import TRACKER
+from safety import ask_confirmation_terminal
 from ui import (
     print_banner,
     print_help,
@@ -43,6 +44,7 @@ from ui import (
     SLASH_ALIASES,
     AVAILABLE_MODELS,
     get_active_available_models,
+    get_live_terminal_columns,
     interactive_select,
     enable_windows_vt,
     sanitize_surrogates,
@@ -51,12 +53,78 @@ from ui import (
 
 enable_windows_vt()
 
+def get_prompt_msg():
+    cols = get_live_terminal_columns()
+    line = "─" * max(10, cols - 3)
+    return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
+
+
+def parse_model_and_effort(arg: str):
+    """Parses '<model_query> [effort]' using shared SUPPORTED_EFFORTS."""
+    parts = arg.strip().split()
+    effort = None
+    if len(parts) > 1 and parts[-1].lower() in SUPPORTED_EFFORTS:
+        effort = parts[-1].lower()
+        model_query = " ".join(parts[:-1])
+    else:
+        model_query = arg
+    return resolve_model_argument(model_query), effort
+
+
+def get_active_prompt_app():
+    try:
+        from prompt_toolkit.application.current import get_app_or_none
+        return get_app_or_none()
+    except Exception:
+        return None
+
+
+def make_interactive_confirm_handler(agent: Agent):
+    """Creates a thread-safe confirmation handler that pauses active PromptSession before reading stdin."""
+    confirm_lock = getattr(agent, "_confirm_lock", None)
+    if confirm_lock is None:
+        confirm_lock = threading.Lock()
+        agent._confirm_lock = confirm_lock
+
+    def _confirm(name: str, args: dict, reason: str, risk_level: str = "HIGH") -> bool:
+        with confirm_lock:
+            ready_ev = getattr(agent, "_confirm_ready_event", None)
+            done_ev = getattr(agent, "_confirm_done_event", None)
+            app = get_active_prompt_app()
+            paused_prompt = False
+            if app is not None and getattr(app, "is_running", False) and ready_ev is not None and done_ev is not None:
+                ready_ev.clear()
+                done_ev.clear()
+                try:
+                    if getattr(app, "current_buffer", None) and app.current_buffer.text:
+                        agent._interrupted_input = app.current_buffer.text
+                except Exception:
+                    pass
+                try:
+                    if getattr(app, "loop", None):
+                        app.loop.call_soon_threadsafe(lambda: app.exit(result="__CONFIRM__"))
+                    else:
+                        app.exit(result="__CONFIRM__")
+                    paused_prompt = ready_ev.wait(timeout=2.0)
+                except Exception:
+                    paused_prompt = False
+
+            try:
+                return ask_confirmation_terminal(name, args, reason, risk_level=risk_level, workspace=agent.workspace)
+            finally:
+                if paused_prompt and done_ev is not None:
+                    done_ev.set()
+
+    return _confirm
+
+
 def make_toolbar(agent: Agent):
     def toolbar():
         try:
-            cols = shutil.get_terminal_size().columns
+            cols = get_live_terminal_columns()
+            max_line_len = max(20, cols - 3)
             # Use cols - 3 to strictly prevent Windows console auto-wrap and ghost lines
-            line = "─" * max(10, cols - 3)
+            line = "─" * max(10, max_line_len)
 
             now = time.time()
             last_ctrl_c = getattr(agent, "_last_ctrl_c", 0.0)
@@ -65,8 +133,23 @@ def make_toolbar(agent: Agent):
             # Antigravity double Ctrl+C exit protection warning in toolbar
             if (now - last_ctrl_c) < 3.0:
                 left_msg = "press ctrl+c again to exit"
+                if len(left_msg) >= max_line_len:
+                    left_msg = left_msg[:max_line_len]
+                    return HTML(
+                        f'<style fg="#555555">{line}</style>\n'
+                        f'<style fg="#ffb86c"><b>{left_msg}</b></style>'
+                    )
+                avail_right = max_line_len - len(left_msg) - 1
+                if avail_right < 4:
+                    pad = " " * max(0, max_line_len - len(left_msg))
+                    return HTML(
+                        f'<style fg="#555555">{line}</style>\n'
+                        f'<style fg="#ffb86c"><b>{left_msg}</b></style>{pad}'
+                    )
                 right_msg = model_label
-                gap = max(1, cols - len(left_msg) - len(right_msg) - 3)
+                if len(right_msg) > avail_right:
+                    right_msg = right_msg[:max(1, avail_right - 3)] + "..."
+                gap = max(1, max_line_len - len(left_msg) - len(right_msg))
                 return HTML(
                     f'<style fg="#555555">{line}</style>\n'
                     f'<style fg="#ffb86c"><b>{left_msg}</b></style>'
@@ -98,22 +181,56 @@ def make_toolbar(agent: Agent):
 
             if is_auto:
                 active_id = getattr(agent, "last_resolved_model", None) or "openai/gpt-oss-120b"
-                sub_label = agent.format_model_label(active_id, is_auto=True)
-                raw_text = f"{appr_label} · auto · {sub_label} · {quota_label}{raw_remote}{raw_queue}"
-                mode_model_html = (
-                    f'<style fg="#00d75f">auto</style>'
-                    f'<style fg="#555555"> · </style>'
-                    f'<style fg="#aaaaaa">{sub_label}</style>'
-                )
+                mode_name = "auto"
+                shown_model = agent.format_model_label(active_id, is_auto=True)
             else:
-                raw_text = f"{appr_label} · manual · {model_label} · {quota_label}{raw_remote}{raw_queue}"
-                mode_model_html = (
-                    f'<style fg="#00d75f">manual</style>'
-                    f'<style fg="#555555"> · </style>'
-                    f'<style fg="#aaaaaa">{model_label}</style>'
-                )
+                mode_name = "manual"
+                shown_model = model_label
 
-            padding = max(1, cols - len(raw_text) - 3)
+            # Ensure full status line never wraps past terminal width
+            fixed_overhead = len(appr_label) + 3 + len(mode_name) + 3 + 3 + len(quota_label) + len(raw_queue) + len(raw_remote)
+            if fixed_overhead + len(shown_model) > max_line_len:
+                avail_model = max_line_len - fixed_overhead
+                if avail_model >= 6:
+                    shown_model = shown_model[:avail_model - 3] + "..."
+                else:
+                    shown_model = shown_model[:4] + ".."
+                    avail_quota = max(4, max_line_len - (len(appr_label) + 3 + len(mode_name) + 3 + len(shown_model) + 3 + len(raw_queue) + len(raw_remote)))
+                    if len(quota_label) > avail_quota:
+                        quota_label = quota_label[:max(1, avail_quota - 2)] + ".."
+
+            raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}{raw_remote}{raw_queue}"
+            if len(raw_text) > max_line_len:
+                if raw_remote:
+                    raw_remote = ""
+                    remote_tag = ""
+                    raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}{raw_queue}"
+                if len(raw_text) > max_line_len and raw_queue:
+                    raw_queue = ""
+                    queue_tag = ""
+                    raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}"
+                if len(raw_text) > max_line_len and len(appr_label) > 6:
+                    appr_label = "Auto" if appr_label == "Auto-Approve" else appr_label[:4]
+                    raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}"
+                if len(raw_text) > max_line_len and len(mode_name) > 4:
+                    mode_name = mode_name[:3]
+                    raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}"
+                if len(raw_text) > max_line_len and len(quota_label) > 2:
+                    avail_q = max(1, max_line_len - (len(appr_label) + 3 + len(mode_name) + 3 + len(shown_model) + 3))
+                    quota_label = (quota_label[:max(1, avail_q - 2)] + "..") if avail_q >= 3 else quota_label[:avail_q]
+                    raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}"
+                if len(raw_text) > max_line_len and len(shown_model) > 2:
+                    avail_m = max(1, max_line_len - (len(appr_label) + 3 + len(mode_name) + 3 + 3 + len(quota_label)))
+                    shown_model = (shown_model[:max(1, avail_m - 2)] + "..") if avail_m >= 3 else shown_model[:avail_m]
+                    raw_text = f"{appr_label} · {mode_name} · {shown_model} · {quota_label}"
+
+            mode_model_html = (
+                f'<style fg="#00d75f">{mode_name}</style>'
+                f'<style fg="#555555"> · </style>'
+                f'<style fg="#aaaaaa">{shown_model}</style>'
+            )
+
+            padding = max(0, max_line_len - len(raw_text))
 
             return HTML(
                 f'<style fg="#555555">{line}</style>\n'
@@ -154,9 +271,9 @@ def resolve_model_argument(arg: str) -> str:
 
     # 3. Match OpenRouter queries FIRST (strictly before Nvidia to prevent 550b/nemotron collision)
     if any(k in arg_clean for k in ["openrouter", ":free", "free"]):
-        if any(k in arg_clean for k in ["30b", "nano", "small"]):
-            return "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
         if any(k in arg_clean for k in ["gemma", "31b"]):
+            return "openrouter/google/gemma-4-31b-it:free"
+        if any(k in arg_clean for k in ["30b", "nano", "small"]):
             return "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
         return "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
 
@@ -164,7 +281,7 @@ def resolve_model_argument(arg: str) -> str:
     if any(k in arg_clean for k in ["550b", "ultra", "nemotron-3-ultra", "nemo-550b", "nemotron-550b"]):
         return "nvidia/nemotron-3-ultra-550b-a55b"
     if any(k in arg_clean for k in ["30b", "nano", "nano-omni", "nemotron-3-nano"]):
-        return "nvidia/nemotron-3-nano-omni-30b-a30b"
+        return "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 
     # 5. Groq LPU queries
     if any(k in arg_clean for k in ["120b", "gpt-oss", "gpt-oss-120b", "groq-120b", "gpt"]):
@@ -338,6 +455,19 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             handler.finish_turn()
     elif cmd == "/thought":
         print_thought(agent)
+    elif cmd == "/thinking":
+        sub = (arg or "").lower().strip()
+        if sub in ["on", "true", "1", "enable", "enabled"]:
+            agent.verbose_thought = True
+        elif sub in ["off", "false", "0", "disable", "disabled"]:
+            agent.verbose_thought = False
+        else:
+            agent.verbose_thought = not getattr(agent, "verbose_thought", False)
+        active_handler = getattr(agent, "_active_ui_handler", None)
+        if active_handler is not None:
+            active_handler.verbose_thought = agent.verbose_thought
+        state_badge = "[bold green]ON[/bold green]" if agent.verbose_thought else "[dim]OFF[/dim]"
+        console.print(f"● Live thinking stream: {state_badge}\n")
     elif cmd == "/export":
         mode = "pr" if arg.lower() in ["pr", "pull-request", "pull"] else "md"
         print_export(agent, mode=mode)
@@ -395,12 +525,13 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         parts = gh_arg.split(maxsplit=1)
         sub_cmd = parts[0].lower() if parts else "list"
         from tools import tool_github
+        gh_cwd = agent.workspace if getattr(agent, "workspace", ".") != "." else None
         if sub_cmd in ["list", "issues"]:
-            console.print(tool_github("list_issues"))
+            console.print(tool_github("list_issues", cwd=gh_cwd))
         elif sub_cmd in ["prs", "pulls"]:
-            console.print(tool_github("list_prs"))
+            console.print(tool_github("list_prs", cwd=gh_cwd))
         elif sub_cmd in ["view", "issue"] and len(parts) > 1:
-            console.print(tool_github("view_issue", issue_id=parts[1].strip()))
+            console.print(tool_github("view_issue", issue_id=parts[1].strip(), cwd=gh_cwd))
         else:
             console.print("[yellow]Usage: /github [list | prs | view <id>][/yellow]\n")
     elif cmd in ["/tasks", "/task", "/ps"]:
@@ -495,13 +626,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             model_arg = chosen["id"]
             effort = chosen.get("selected_effort")
         else:
-            parts = arg.strip().split()
-            if len(parts) > 1 and parts[-1].lower() in ["low", "medium", "high"]:
-                effort = parts[-1].lower()
-                model_query = " ".join(parts[:-1])
-            else:
-                model_query = arg
-            model_arg = resolve_model_argument(model_query)
+            model_arg, effort = parse_model_and_effort(arg)
 
         agent.router.set_model(model_arg, effort=effort)
         agent.last_resolved_model = model_arg if model_arg != "auto" else None
@@ -568,13 +693,11 @@ def run_interactive(agent: Agent):
     session = create_prompt_session(get_bottom_toolbar=make_toolbar(agent), workspace=agent.workspace, agent=agent)
     print_banner(agent.router.current_model, agent.workspace)
 
-    def get_prompt_msg():
-        cols = shutil.get_terminal_size().columns
-        line = "─" * max(10, cols - 3)
-        return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
-
     last_ctrl_c = 0.0
     stop_worker = threading.Event()
+    agent._confirm_ready_event = threading.Event()
+    agent._confirm_done_event = threading.Event()
+    confirm_handler = make_interactive_confirm_handler(agent)
 
     def turn_worker_loop():
         while not stop_worker.is_set():
@@ -593,6 +716,7 @@ def run_interactive(agent: Agent):
             handler = None
             try:
                 handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+                agent._active_ui_handler = handler
                 if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
                     agent.remote_bridge.notify_terminal_start(current_prompt)
 
@@ -605,7 +729,8 @@ def run_interactive(agent: Agent):
                     on_tool_delta=handler.on_tool_delta,
                     on_route_selected=handler.on_route_selected,
                     on_thinking_start=handler.start_thinking,
-                    on_attached_files=handler.on_attached_files
+                    on_attached_files=handler.on_attached_files,
+                    confirmation_handler=confirm_handler
                 )
                 handler.finish_turn()
 
@@ -621,9 +746,10 @@ def run_interactive(agent: Agent):
                     handler.finish_turn()
                 console.print(f"\n[bold red]Error during turn:[/bold red] {e}\n")
             finally:
+                agent._active_ui_handler = None
+                agent.is_busy = False
                 if hasattr(agent, "turn_lock"):
                     agent.turn_lock.release()
-                agent.is_busy = False
 
     worker_thread = threading.Thread(target=turn_worker_loop, daemon=True)
     worker_thread.start()
@@ -634,9 +760,8 @@ def run_interactive(agent: Agent):
             if pre_fill:
                 agent._interrupted_input = ""
 
-            prompt_msg = get_prompt_msg()
             with patch_stdout(raw=True):
-                raw_input = session.prompt(prompt_msg, default=pre_fill)
+                raw_input = session.prompt(get_prompt_msg, default=pre_fill)
 
             if raw_input == "__EXIT__":
                 console.print("\n[dim]Session closed.[/dim]")
@@ -645,8 +770,14 @@ def run_interactive(agent: Agent):
             agent._last_ctrl_c = 0.0
             last_ctrl_c = 0.0
 
+            # Prompt yielded for interactive confirmation on stdin
+            if raw_input == "__CONFIRM__":
+                agent._confirm_ready_event.set()
+                agent._confirm_done_event.wait(timeout=300.0)
+                continue
+
             # Check if prompt was interrupted by incoming Telegram turn
-            if raw_input in ["__REMOTE_ACTIVE__", "__CONFIRM__"]:
+            if raw_input == "__REMOTE_ACTIVE__":
                 if hasattr(agent, "turn_lock"):
                     time.sleep(0.05)
                     with agent.turn_lock:
@@ -671,7 +802,26 @@ def run_interactive(agent: Agent):
 
             # Handle Slash Commands
             if user_input.startswith("/"):
-                should_exit = handle_slash_command(user_input, agent)
+                cmd_token = user_input.split(maxsplit=1)[0].lower()
+                resolved_cmd = SLASH_ALIASES.get(cmd_token, cmd_token)
+                mutating_cmds = {"/clear", "/compact", "/resume", "/test-loop", "/agx", "/agx-customizations", "/model", "/approval"}
+                is_unknown_or_skill = (resolved_cmd not in SLASH_COMMANDS and not resolved_cmd.startswith("/approval") and not resolved_cmd.startswith("/github"))
+                needs_lock = (resolved_cmd in mutating_cmds or is_unknown_or_skill)
+                if needs_lock:
+                    lock = getattr(agent, "turn_lock", None)
+                    acquired = lock.acquire(blocking=False) if lock is not None else False
+                    if getattr(agent, "is_busy", False) or (lock is not None and not acquired):
+                        if acquired:
+                            lock.release()
+                        console.print("[yellow]Agent is currently busy. Wait for the active turn to finish or run /stop first.[/yellow]\n")
+                        continue
+                    try:
+                        should_exit = handle_slash_command(user_input, agent)
+                    finally:
+                        if acquired:
+                            lock.release()
+                else:
+                    should_exit = handle_slash_command(user_input, agent)
                 if should_exit:
                     stop_worker.set()
                     break
@@ -679,11 +829,10 @@ def run_interactive(agent: Agent):
 
             # Antigravity-style persistent prompt queue:
             # If agent is busy, queue prompt with live notice and keep prompt open
-            if agent.is_busy:
-                q_len = agent.queue_prompt(user_input)
+            was_busy = getattr(agent, "is_busy", False) or (hasattr(agent, "turn_lock") and agent.turn_lock.locked()) or len(getattr(agent, "prompt_queue", [])) > 0
+            q_len = agent.queue_prompt(user_input)
+            if was_busy:
                 console.print(f"[bold cyan]📥 [Queued #{q_len}][/bold cyan] [dim]{user_input}[/dim]")
-            else:
-                agent.queue_prompt(user_input)
 
         except KeyboardInterrupt:
             # If agent is currently busy or items are queued, clear queue / interrupt
@@ -743,6 +892,7 @@ def main():
     parser = argparse.ArgumentParser(description="AGX: Antigravity-Style AI Agent with Nvidia NIM and Groq Router")
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
+    parser.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort level for supported models.")
     parser.add_argument("-w", "--workspace", default=None, help="Path to active workspace directory.")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
     parser.add_argument("-y", "--auto-approve", "--yolo", action="store_true", help="Auto-approve all actions and tool calls without asking.")
@@ -762,6 +912,8 @@ def main():
 
     approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
     router = LLMRouter(current_model=args.model)
+    if args.effort:
+        router.set_model(args.model, effort=args.effort)
     agent = Agent(router=router, workspace=args.workspace, approval_mode=approval_mode)
     agent.verbose_thought = args.verbose_thought
     agent.auto_compact = not args.no_auto_compact

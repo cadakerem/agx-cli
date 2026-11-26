@@ -12,88 +12,99 @@ def get_system_rules() -> str:
             return f"Error reading rules: {e}"
     return "No rules file found."
 
+def _parse_skill_frontmatter(content: str, fallback_name: str):
+    """Parses SKILL.md YAML frontmatter supporting colons in descriptions and multiline scalars."""
+    name = fallback_name
+    desc = "No description provided."
+    fm_match = re.search(r"^---\s*\r?\n(.*?)\r?\n---", content, re.DOTALL)
+    if not fm_match:
+        return name, desc
+
+    lines = fm_match.group(1).splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith("name:"):
+            val = line.split(":", 1)[1].strip().strip("\"'")
+            if val:
+                name = val
+        elif line.startswith("description:"):
+            raw_val = line.split(":", 1)[1].strip()
+            if raw_val in ("|", "|-", ">", ">-"):
+                block_lines = []
+                i += 1
+                while i < len(lines) and (lines[i].startswith(" ") or lines[i].startswith("\t") or not lines[i].strip()):
+                    if lines[i].strip():
+                        block_lines.append(lines[i].strip())
+                    i += 1
+                if block_lines:
+                    desc = " ".join(block_lines)
+                continue
+            elif raw_val:
+                desc = raw_val.strip("\"'")
+        i += 1
+    return name, desc
+
+
 def load_skills() -> list:
     """
-    Scans all SKILL.md files inside symlinked workspace skills,
-    user ~/.agents/skills, Antigravity builtin skills, and gemini plugins.
+    Scans all SKILL.md files across workspace skills, ~/.gemini, builtin skills,
+    plugins, and ~/.agents/skills (with ~/.gemini taking precedence over ~/.agents/skills).
     """
-    skill_dirs = [
+    home = Path.home()
+    gemini_skill_dirs = [
         SKILLS_DIR,
-        Path.home() / ".agents" / "skills",
-        Path.home() / ".gemini" / "antigravity-cli" / "builtin" / "skills",
+        home / ".gemini" / "skills",
+        home / ".gemini" / "antigravity-cli" / "builtin" / "skills",
+    ]
+    fallback_skill_dirs = [
+        home / ".agents" / "skills",
     ]
 
     seen_names = set()
     skills = []
 
-    for base in skill_dirs:
-        if not base.exists():
-            continue
+    def _register_skill_md(skill_md: Path):
+        fallback = skill_md.parent.name
         try:
-            for skill_path in base.iterdir():
-                if skill_path.is_dir() and not skill_path.name.startswith("."):
-                    skill_md = skill_path / "SKILL.md"
-                    if skill_md.exists():
-                        name = skill_path.name
-                        if name in seen_names:
-                            continue
-                        try:
-                            content = skill_md.read_text(encoding="utf-8", errors="ignore")
-                            desc = "No description provided."
-                            fm_match = re.search(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
-                            if fm_match:
-                                fm = fm_match.group(1)
-                                name_match = re.search(r"^name:\s*(.+)$", fm, re.MULTILINE)
-                                desc_match = re.search(r"^description:\s*(.+)$", fm, re.MULTILINE)
-                                if name_match:
-                                    name = name_match.group(1).strip()
-                                if desc_match:
-                                    desc = desc_match.group(1).strip()
-
-                            if name not in seen_names:
-                                seen_names.add(name)
-                                skills.append({
-                                    "name": name,
-                                    "folder": skill_path.name,
-                                    "description": desc,
-                                    "path": str(skill_md)
-                                })
-                        except Exception:
-                            pass
+            content = skill_md.read_text(encoding="utf-8", errors="ignore")
+            name, desc = _parse_skill_frontmatter(content, fallback)
+            if name not in seen_names:
+                seen_names.add(name)
+                skills.append({
+                    "name": name,
+                    "folder": fallback,
+                    "description": desc,
+                    "path": str(skill_md)
+                })
         except Exception:
             pass
 
-    # Also scan ~/.gemini/config/plugins for SKILL.md
-    plugins_dir = Path.home() / ".gemini" / "config" / "plugins"
+    def _scan_base_dirs(dirs):
+        for base in dirs:
+            if not base.exists():
+                continue
+            try:
+                for skill_path in base.iterdir():
+                    if skill_path.is_dir() and not skill_path.name.startswith("."):
+                        skill_md = skill_path / "SKILL.md"
+                        if skill_md.exists():
+                            _register_skill_md(skill_md)
+            except Exception:
+                pass
+
+    _scan_base_dirs(gemini_skill_dirs)
+
+    # Scan ~/.gemini/config/plugins before ~/.agents/skills so ~/.gemini plugins take precedence
+    plugins_dir = home / ".gemini" / "config" / "plugins"
     if plugins_dir.exists():
         try:
             for skill_md in plugins_dir.glob("**/SKILL.md"):
-                name = skill_md.parent.name
-                if name not in seen_names:
-                    try:
-                        content = skill_md.read_text(encoding="utf-8", errors="ignore")
-                        desc = "No description provided."
-                        fm_match = re.search(r"^---\s*\n(.*?)\n---", content, re.DOTALL)
-                        if fm_match:
-                            fm = fm_match.group(1)
-                            name_match = re.search(r"^name:\s*(.+)$", fm, re.MULTILINE)
-                            desc_match = re.search(r"^description:\s*(.+)$", fm, re.MULTILINE)
-                            if name_match:
-                                name = name_match.group(1).strip()
-                            if desc_match:
-                                desc = desc_match.group(1).strip()
-                        if name not in seen_names:
-                            seen_names.add(name)
-                            skills.append({
-                                "name": name,
-                                "folder": skill_md.parent.name,
-                                "description": desc,
-                                "path": str(skill_md)
-                            })
-                    except Exception:
-                        pass
+                _register_skill_md(skill_md)
         except Exception:
             pass
+
+    _scan_base_dirs(fallback_skill_dirs)
 
     return sorted(skills, key=lambda x: x["name"])
 

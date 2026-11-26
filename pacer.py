@@ -2,8 +2,11 @@ import sys
 import time
 import re
 import shutil
-from typing import Optional
+from typing import Optional, List
 from rich.console import Console
+from rich.markup import escape as rich_escape
+from rich.table import Table
+from rich.box import ROUNDED
 from rich.text import Text
 
 # Ensure UTF-8 on Windows
@@ -12,14 +15,63 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 console = Console(legacy_windows=False)
 
+_INLINE_TOKEN_RE = re.compile(
+    r'`([^`]+)`'
+    r'|\[([^\]]+)\]\((https?://[^)\s]+)\)'
+    r'|\*\*(.+?)\*\*'
+)
+
+_CODE_TOKEN_RE = re.compile(
+    r'(?P<comment>#.*$|//.*$)'
+    r'|(?P<string>"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')'
+    r'|(?P<keyword>\b(?:def|class|return|import|from|as|if|elif|else|for|while|try|except|finally|raise|with|async|await|const|let|var|function|yield|lambda|pass|break|continue|True|False|None)\b)'
+)
+
+def _escape_plain_legacy(text: str) -> str:
+    return text.replace('[', '\\[').replace(']', '\\]')
+
+def _format_inline(line: str, escape_closing_brackets: bool = True) -> str:
+    """Single-pass inline Markdown formatter that protects inline code from bold/link rewriting."""
+    out: list[str] = []
+    pos = 0
+    esc = _escape_plain_legacy if escape_closing_brackets else rich_escape
+    for m in _INLINE_TOKEN_RE.finditer(line):
+        if m.start() > pos:
+            out.append(esc(line[pos:m.start()]))
+        if m.group(1) is not None:
+            out.append(f"[bold #50fa7b]{esc(m.group(1))}[/bold #50fa7b]")
+        elif m.group(2) is not None and m.group(3) is not None:
+            label = esc(m.group(2))
+            url = m.group(3)
+            out.append(f"[underline #8be9fd][link={url}]{label}[/link][/underline #8be9fd]")
+        elif m.group(4) is not None:
+            out.append(f"[bold #f1fa8c]{esc(m.group(4))}[/bold #f1fa8c]")
+        pos = m.end()
+    if pos < len(line):
+        out.append(esc(line[pos:]))
+    return "".join(out)
+
 def format_inline_markup(line: str) -> str:
-    # Escape brackets that are not markup
-    escaped = line.replace('[', '\\[').replace(']', '\\]')
-    # Bold **text** -> vibrant warm yellow (#f1fa8c)
-    escaped = re.sub(r'\*\*(.+?)\*\*', r'[bold #f1fa8c]\1[/bold #f1fa8c]', escaped)
-    # Inline `code` -> crisp green (#50fa7b)
-    escaped = re.sub(r'`([^`]+)`', r'[bold #50fa7b]\1[/bold #50fa7b]', escaped)
-    return escaped
+    return _format_inline(line, escape_closing_brackets=True)
+
+def _highlight_code_line(line: str) -> str:
+    """Single-pass syntax highlighter so Rich color tags are never re-matched by comment/keyword regexes."""
+    out: list[str] = []
+    pos = 0
+    for m in _CODE_TOKEN_RE.finditer(line):
+        if m.start() > pos:
+            out.append(rich_escape(line[pos:m.start()]))
+        token = rich_escape(m.group(0))
+        if m.group("comment") is not None:
+            out.append(f"[#6272a4]{token}[/#6272a4]")
+        elif m.group("string") is not None:
+            out.append(f"[#f1fa8c]{token}[/#f1fa8c]")
+        elif m.group("keyword") is not None:
+            out.append(f"[bold #ff79c6]{token}[/bold #ff79c6]")
+        pos = m.end()
+    if pos < len(line):
+        out.append(rich_escape(line[pos:]))
+    return "".join(out)
 
 class MarkdownStreamer:
     """
@@ -31,6 +83,7 @@ class MarkdownStreamer:
         self.console = target_console or console
         self.line_buffer = ""
         self.in_code_block = False
+        self._table_buffer: List[str] = []
 
     def write_chunk(self, chunk: str):
         if not chunk:
@@ -43,35 +96,67 @@ class MarkdownStreamer:
             self._render_line(line)
             time.sleep(0.005)
 
+    def _flush_table(self):
+        if not self._table_buffer:
+            return
+        rows = self._table_buffer
+        self._table_buffer = []
+
+        parsed_rows: List[List[str]] = []
+        has_separator = False
+        for raw in rows:
+            cells = [c.strip() for c in raw.strip().strip("|").split("|")]
+            if all(re.match(r'^:?-{2,}:?$', c or "--") for c in cells) and any("-" in c for c in cells):
+                has_separator = True
+                continue
+            parsed_rows.append(cells)
+
+        if not parsed_rows:
+            for raw in rows:
+                self.console.print(f"[#f8f8f2]{format_inline_markup(raw.strip())}[/#f8f8f2]")
+            return
+
+        col_count = max(len(r) for r in parsed_rows)
+        table = Table(box=ROUNDED, border_style="#6272a4", show_header=has_separator, header_style="bold #8be9fd")
+        headers = parsed_rows[0] if has_separator else [f"Col {i+1}" for i in range(col_count)]
+        for i in range(col_count):
+            hdr = _format_inline(headers[i], escape_closing_brackets=False) if i < len(headers) else ""
+            table.add_column(hdr, style="#f8f8f2", overflow="fold")
+
+        body_rows = parsed_rows[1:] if has_separator else parsed_rows
+        for r in body_rows:
+            padded = [_format_inline(r[i], escape_closing_brackets=False) if i < len(r) else "" for i in range(col_count)]
+            table.add_row(*padded)
+
+        self.console.print(table)
+
     def _render_line(self, line: str):
         stripped = line.strip()
 
         # Check for code fence
         if stripped.startswith("```"):
+            self._flush_table()
             self.in_code_block = not self.in_code_block
             fence_lang = stripped[3:].strip()
             lang_label = f" ({fence_lang})" if fence_lang else ""
             self.console.print(f"[bold #6272a4]```{lang_label}[/bold #6272a4]")
             return
 
-        # If inside a code block, highlight keywords and indentation
+        # If inside a code block, highlight keywords and indentation cleanly in one pass
         if self.in_code_block:
-            code_line = line.replace('[', '\\[').replace(']', '\\]')
-            # Strings
-            code_line = re.sub(r'("[^"]*"|\'[^\']*\')', r'[#f1fa8c]\1[/#f1fa8c]', code_line)
-            # Syntax Keywords
-            code_line = re.sub(
-                r'\b(def|class|return|import|from|as|if|elif|else|for|while|try|except|with|async|await|const|let|var|function)\b',
-                r'[bold #ff79c6]\1[/bold #ff79c6]',
-                code_line
-            )
-            # Comments
-            code_line = re.sub(r'(#.*$|//.*$)', r'[#6272a4]\1[/#6272a4]', code_line)
+            code_line = _highlight_code_line(line)
             try:
                 self.console.print(f"  {code_line}")
             except Exception:
-                self.console.print(line)
+                self.console.print(Text(f"  {line}"))
             return
+
+        # Buffer consecutive Markdown table rows for aligned rendering
+        if stripped.startswith("|") and "|" in stripped[1:]:
+            self._table_buffer.append(line)
+            return
+        elif self._table_buffer:
+            self._flush_table()
 
         # Empty lines
         if not stripped:
@@ -86,13 +171,19 @@ class MarkdownStreamer:
             self.console.print(f"[#44475a]{'─' * divider_len}[/#44475a]")
             return
 
-        # Markdown Headings
+        # Clean typographic Markdown Headings (strips raw '#' prefix like Antigravity 1.5.12+)
         if line.startswith("# "):
-            self.console.print(f"\n[bold #bd93f9]{line}[/bold #bd93f9]")
+            heading = _format_inline(line[2:].strip(), escape_closing_brackets=False)
+            self.console.print(f"\n[bold underline #bd93f9]{heading}[/bold underline #bd93f9]")
         elif line.startswith("## "):
-            self.console.print(f"\n[bold #8be9fd]{line}[/bold #8be9fd]")
+            heading = _format_inline(line[3:].strip(), escape_closing_brackets=False)
+            self.console.print(f"\n[bold #8be9fd]{heading}[/bold #8be9fd]")
         elif line.startswith("### "):
-            self.console.print(f"[bold #50fa7b]{line}[/bold #50fa7b]")
+            heading = _format_inline(line[4:].strip(), escape_closing_brackets=False)
+            self.console.print(f"[bold #50fa7b]{heading}[/bold #50fa7b]")
+        elif line.startswith("#### "):
+            heading = _format_inline(line[5:].strip(), escape_closing_brackets=False)
+            self.console.print(f"[bold italic #ffb86c]{heading}[/bold italic #ffb86c]")
 
         # Table rows
         elif stripped.startswith("|"):
@@ -144,4 +235,5 @@ class MarkdownStreamer:
         if self.line_buffer:
             self._render_line(self.line_buffer)
             self.line_buffer = ""
+        self._flush_table()
         sys.stdout.flush()

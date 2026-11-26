@@ -11,6 +11,7 @@ import re
 import fnmatch
 from pathlib import Path
 from typing import Tuple, Dict, Any, Optional, Callable
+from tools import normalize_path_and_check_unsafe
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -69,7 +70,44 @@ CRITICAL_PATH_GLOBS = [
     "pyproject.toml",
     "Cargo.toml",
     "go.mod",
+    "hooks.json",
+    "mcp_config.json",
+    "settings.json",
+    "config.json",
 ]
+
+def _check_file_modification_safety(
+    raw_path: str,
+    workspace: str,
+    action_label: str
+) -> Tuple[Optional[Path], Optional[Tuple[bool, str, str]]]:
+    """Shared path safety checks (UNC/device, .git metadata, workspace boundary, critical globs)."""
+    if not raw_path:
+        return None, None
+    p, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
+    if unsafe_reason:
+        return None, (True, "HIGH", unsafe_reason)
+    if p is None:
+        return None, (False, "LOW", "")
+
+    try:
+        p_resolved = p.resolve()
+        ws_resolved = Path(workspace).resolve()
+        if any(part.lower() == ".git" for part in p_resolved.parts):
+            return p, (True, "HIGH", f"Attempting to modify VCS metadata (.git): {p_resolved}")
+        try:
+            p_resolved.relative_to(ws_resolved)
+        except ValueError:
+            return p, (True, "HIGH", f"Attempting to {action_label} file outside workspace: {p_resolved}")
+    except Exception:
+        pass
+
+    file_name = p.name
+    for glob_pat in CRITICAL_PATH_GLOBS:
+        if fnmatch.fnmatch(file_name.lower(), glob_pat.lower()):
+            return p, (True, "HIGH", f"{action_label.capitalize()} critical configuration/secret file: {file_name}")
+
+    return p, None
 
 APPROVAL_MODES = {
     "smart": "🟡 Smart Security (Default: Prompts on destructive commands & critical file overwrites)",
@@ -120,67 +158,34 @@ def is_critical_action(
             if pattern.search(cmd):
                 return True, "CRITICAL", reason
 
+    elif name in ("read_file", "list_dir"):
+        raw_path = args.get("path", "").strip()
+        _, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
+        if unsafe_reason:
+            return True, "HIGH", unsafe_reason
+
     elif name == "write_file":
         raw_path = args.get("path", "").strip()
         overwrite = args.get("overwrite", True)
-        if raw_path:
-            p = Path(raw_path)
-            if not p.is_absolute():
-                p = Path(workspace) / p
-            
-            # Check if writing outside workspace
+        p, decision = _check_file_modification_safety(raw_path, workspace=workspace, action_label="write")
+        if decision:
+            return decision
+        if p is not None and p.exists() and p.is_file() and overwrite:
             try:
-                p_resolved = p.resolve()
-                ws_resolved = Path(workspace).resolve()
-                try:
-                    p_resolved.relative_to(ws_resolved)
-                except ValueError:
-                    return True, "HIGH", f"Attempting to write file outside workspace: {p_resolved}"
+                file_size = p.stat().st_size
+                new_content = args.get("content", "")
+                if file_size > 200:
+                    old_content = p.read_text(encoding="utf-8", errors="replace")
+                    if old_content.strip() != new_content.strip():
+                        return True, "HIGH", f"Overwriting substantial existing file ({file_size} bytes): {p.name}"
             except Exception:
                 pass
-
-            # Check sensitive file globs
-            file_name = p.name
-            for glob_pat in CRITICAL_PATH_GLOBS:
-                if fnmatch.fnmatch(file_name.lower(), glob_pat.lower()):
-                    if p.exists():
-                        return True, "HIGH", f"Overwriting critical configuration/secret file: {file_name}"
-
-            # Check existing file overwrite
-            if p.exists() and p.is_file() and overwrite:
-                try:
-                    file_size = p.stat().st_size
-                    new_content = args.get("content", "")
-                    # If existing file has substantial content (>200 bytes) and content differs
-                    if file_size > 200:
-                        old_content = p.read_text(encoding="utf-8", errors="replace")
-                        if old_content.strip() != new_content.strip():
-                            return True, "HIGH", f"Overwriting substantial existing file ({file_size} bytes): {file_name}"
-                except Exception:
-                    pass
 
     elif name == "edit_file":
         raw_path = args.get("path", "").strip()
-        if raw_path:
-            p = Path(raw_path)
-            if not p.is_absolute():
-                p = Path(workspace) / p
-
-            # Check if editing outside workspace
-            try:
-                p_resolved = p.resolve()
-                ws_resolved = Path(workspace).resolve()
-                try:
-                    p_resolved.relative_to(ws_resolved)
-                except ValueError:
-                    return True, "HIGH", f"Attempting to edit file outside workspace: {p_resolved}"
-            except Exception:
-                pass
-
-            file_name = p.name
-            for glob_pat in CRITICAL_PATH_GLOBS:
-                if fnmatch.fnmatch(file_name.lower(), glob_pat.lower()):
-                    return True, "HIGH", f"Modifying critical configuration/secret file: {file_name}"
+        _, decision = _check_file_modification_safety(raw_path, workspace=workspace, action_label="edit")
+        if decision:
+            return decision
 
     return False, "LOW", ""
 

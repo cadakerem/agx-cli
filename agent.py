@@ -163,6 +163,7 @@ class Agent:
         self.remote_bridge: Optional[Any] = None
         self.auto_compact: bool = True
         self.compact_threshold: int = 8000
+        self.active_steps: List[Dict[str, str]] = []
         from config import reload_api_keys
         reload_api_keys(workspace=self.workspace)
         self.reset_session(session_id=session_id)
@@ -327,7 +328,8 @@ Active Workspace: {self.workspace}
 {skills}
 
 [TOOL USE GUIDELINES]
-- You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir, search_files, search_web, fetch_url, invoke_subagent, manage_task, git_diff.
+- You have direct access to local tools: read_file, write_file, edit_file, run_command, list_dir, search_files, search_web, fetch_url, invoke_subagent, manage_task, git_diff, update_steps.
+- Use update_steps to display a concise live checklist (3-8 steps) for multi-step coding tasks and mark steps done as you progress.
 - Use search_files to quickly regex search code across the workspace without reading entire files.
 - Use search_web to look up API docs, syntax examples, or error messages from DuckDuckGo.
 - Use fetch_url to read online documentation or web specs.
@@ -345,12 +347,14 @@ Active Workspace: {self.workspace}
 - For numbered lists, ALWAYS use standard plain numbers ("1.", "2.", "3.") or bullets ("- ").
 - NEVER use combining keycap emojis (such as 1️⃣, 2️⃣, 3️⃣) or complex zero-width joiner symbols because they corrupt text rendering on Windows terminal consoles.
 """
-        self._system_prompt_cache = prompt
+        if not query:
+            self._system_prompt_cache = prompt
         return prompt
 
     def reset_session(self, session_id: Optional[str] = None):
         self._system_prompt_cache = None
         self.last_reasoning = ""
+        self.active_steps = []
         self.session_id = session_id or datetime.now().strftime("session_%Y%m%d_%H%M%S")
         self.session_file = SESSIONS_DIR / f"{self.session_id}.jsonl"
         self.messages = [
@@ -696,28 +700,38 @@ Active Workspace: {self.workspace}
         )
 
         if on_progress:
-            on_progress("Synthesizing technical context summary via Groq LPU...")
+            on_progress("Synthesizing technical context summary...")
 
-        try:
-            summary_content, _, _, _ = self.router.stream_completion(
-                messages=[
-                    {"role": "system", "content": "You are a concise, factual AI software documentation expert."},
-                    {"role": "user", "content": summarize_prompt}
-                ],
-                tools=[],
-                model_override="qwen/qwen3.8-27b"
-            )
-        except Exception:
+        digest_tokens = len(conversation_digest) // 4
+        from config import load_api_keys
+        keys = load_api_keys(workspace=self.workspace)
+        large_ctx_models = [
+            m for m, key_name in [
+                ("gemini/gemini-3.8-flash", "GEMINI_API_KEY"),
+                ("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "OPENROUTER_API_KEY"),
+            ] if keys.get(key_name)
+        ]
+        summary_candidates = (large_ctx_models + ["qwen/qwen3.8-27b"]) if digest_tokens > 4500 else (["qwen/qwen3.8-27b"] + large_ctx_models)
+
+        summary_content = ""
+        for cand_model in summary_candidates:
             try:
                 summary_content, _, _, _ = self.router.stream_completion(
                     messages=[
                         {"role": "system", "content": "You are a concise, factual AI software documentation expert."},
                         {"role": "user", "content": summarize_prompt}
                     ],
-                    tools=[]
+                    tools=[],
+                    model_override=cand_model
                 )
+                if summary_content and summary_content.strip():
+                    break
             except Exception:
-                summary_content = f"Preserved context summary ({len(self.messages)} turns prior)."
+                continue
+
+        if not summary_content or not summary_content.strip():
+            tail_digest = conversation_digest[-1500:] if len(conversation_digest) > 1500 else conversation_digest
+            summary_content = f"Preserved context digest ({len(self.messages)} messages prior):\n{tail_digest}"
 
         if not summary_content:
             summary_content = "Context successfully compacted."
@@ -798,108 +812,140 @@ Active Workspace: {self.workspace}
             if on_route_selected:
                 on_route_selected(model_id, reason)
 
-        self.is_interrupted = False
+        try:
+            while iteration < max_tool_iterations:
+                if getattr(self, "is_interrupted", False):
+                    self.is_interrupted = False
+                    final_answer = "(Turn cancelled by user)"
+                    break
 
-        while iteration < max_tool_iterations:
-            if getattr(self, "is_interrupted", False):
-                self.is_interrupted = False
-                final_answer = "(Turn cancelled by user)"
-                break
+                iteration += 1
 
-            iteration += 1
+                # Trigger thinking indicator immediately to prevent any frozen screen
+                if on_thinking_start:
+                    on_thinking_start()
 
-            # Trigger thinking indicator immediately to prevent any frozen screen
-            if on_thinking_start:
-                on_thinking_start()
+                # Call LLM through Router
+                content, reasoning, tool_calls, resolved_model = self.router.stream_completion(
+                    messages=self.messages,
+                    tools=TOOL_SCHEMAS,
+                    on_content=on_content,
+                    on_reasoning=on_reasoning,
+                    on_route_selected=handle_route,
+                    on_tool_delta=on_tool_delta,
+                    should_cancel=lambda: getattr(self, "is_interrupted", False)
+                )
+                self.last_resolved_model = resolved_model
+                if reasoning:
+                    turn_reasoning_pieces.append(reasoning)
 
-            # Call LLM through Router
-            content, reasoning, tool_calls, resolved_model = self.router.stream_completion(
-                messages=self.messages,
-                tools=TOOL_SCHEMAS,
-                on_content=on_content,
-                on_reasoning=on_reasoning,
-                on_route_selected=handle_route,
-                on_tool_delta=on_tool_delta
-            )
-            self.last_resolved_model = resolved_model
-            if reasoning:
-                turn_reasoning_pieces.append(reasoning)
+                if getattr(self, "is_interrupted", False):
+                    self.is_interrupted = False
+                    if content:
+                        self.messages.append({"role": "assistant", "content": content})
+                        final_answer = content
+                    else:
+                        final_answer = "(Turn cancelled by user)"
+                    break
 
-            # Build assistant message object
-            assistant_msg: Dict[str, Any] = {"role": "assistant"}
-            if content:
-                assistant_msg["content"] = content
-                final_answer = content
-                total_tokens += len(content) // 4
-            else:
-                assistant_msg["content"] = None
+                # Build assistant message object
+                assistant_msg: Dict[str, Any] = {"role": "assistant"}
+                if content:
+                    assistant_msg["content"] = content
+                    final_answer = content
+                    total_tokens += len(content) // 4
+                else:
+                    assistant_msg["content"] = None
 
-            if reasoning:
-                assistant_msg["reasoning"] = reasoning
+                if reasoning:
+                    assistant_msg["reasoning"] = reasoning
 
-            if tool_calls:
-                assistant_msg["tool_calls"] = [
-                    {
-                        "id": tc["id"],
-                        "type": "function",
-                        "function": {
-                            "name": tc["name"],
-                            "arguments": json.dumps(tc["arguments"])
+                if tool_calls:
+                    assistant_msg["tool_calls"] = [
+                        {
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {
+                                "name": tc["name"],
+                                "arguments": json.dumps(tc["arguments"])
+                            }
                         }
-                    }
-                    for tc in tool_calls
-                ]
-                self.messages.append(assistant_msg)
+                        for tc in tool_calls
+                    ]
+                    self.messages.append(assistant_msg)
 
-                # Execute each tool
-                for tc in tool_calls:
-                    name = tc["name"]
-                    args = tc["arguments"]
-                    call_id = tc["id"]
+                    # Execute each tool
+                    cancelled_mid_tools = False
+                    for idx, tc in enumerate(tool_calls):
+                        if getattr(self, "is_interrupted", False):
+                            for rem_tc in tool_calls[idx:]:
+                                self.messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": rem_tc["id"],
+                                    "name": rem_tc["name"],
+                                    "content": "⚠️ Turn cancelled by user before executing this tool."
+                                })
+                            self.is_interrupted = False
+                            final_answer = "(Turn cancelled by user)"
+                            cancelled_mid_tools = True
+                            break
 
-                    # Human-in-the-Loop Safety Check for Destructive / Critical Actions
-                    is_critical, risk_level, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
-                    if is_critical:
-                        c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl, workspace=self.workspace))
-                        approved = c_handler(name, args, reason, risk_level)
-                        if not approved:
-                            cancel_msg = f"⚠️ SAFETY CANCELLED: This critical action was rejected or cancelled by the user ('{reason}'). The action was strictly NOT executed."
-                            if on_tool_finish:
-                                on_tool_finish(name, cancel_msg)
-                            self.messages.append({
-                                "role": "tool",
-                                "tool_call_id": call_id,
-                                "name": name,
-                                "content": cancel_msg
-                            })
-                            continue
+                        name = tc["name"]
+                        args = tc["arguments"]
+                        call_id = tc["id"]
 
-                    if on_tool_start:
-                        on_tool_start(name, args)
+                        # Human-in-the-Loop Safety Check for Destructive / Critical Actions
+                        is_critical, risk_level, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
+                        if is_critical:
+                            c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl, workspace=self.workspace))
+                            approved = c_handler(name, args, reason, risk_level)
+                            if not approved:
+                                cancel_msg = f"⚠️ SAFETY CANCELLED: This critical action was rejected or cancelled by the user ('{reason}'). The action was strictly NOT executed."
+                                if on_tool_finish:
+                                    on_tool_finish(name, cancel_msg)
+                                self.messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "name": name,
+                                    "content": cancel_msg
+                                })
+                                continue
 
-                    result = execute_tool(
-                        name,
-                        args,
-                        router=self.router,
-                        workspace=self.workspace
-                    )
+                        if on_tool_start:
+                            on_tool_start(name, args)
 
-                    if on_tool_finish:
-                        on_tool_finish(name, result)
+                        result = execute_tool(
+                            name,
+                            args,
+                            router=self.router,
+                            workspace=self.workspace,
+                            agent=self
+                        )
 
-                    # Append tool result to messages
-                    self.messages.append({
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "name": name,
-                        "content": str(result)
-                    })
-            else:
-                self.messages.append(assistant_msg)
-                break
+                        if on_tool_finish:
+                            on_tool_finish(name, result)
+
+                        # Append tool result to messages
+                        self.messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "name": name,
+                            "content": str(result)
+                        })
+
+                    if cancelled_mid_tools:
+                        break
+                else:
+                    self.messages.append(assistant_msg)
+                    break
+        finally:
+            self.is_interrupted = False
 
         if turn_reasoning_pieces:
             self.last_reasoning = "\n\n---\n\n".join(turn_reasoning_pieces)
+
+        if self.active_steps and all(s.get("status") in ("done", "skipped") for s in self.active_steps):
+            self.active_steps = []
 
         duration = time.time() - t0
         self.save_session()

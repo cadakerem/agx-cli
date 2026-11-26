@@ -1,12 +1,48 @@
 import os
+import re
 import subprocess
 import platform
 import shutil
+import urllib.parse
 from pathlib import Path
-from typing import Optional, Callable, Any
+from typing import Optional, Callable, Any, List, Dict
 
-def tool_read_file(path: str, start_line: int = None, end_line: int = None) -> str:
-    p = Path(path).resolve()
+def normalize_path_and_check_unsafe(raw_path: str, workspace: Optional[str] = None) -> tuple:
+    """Normalizes file:/// URIs, detects Windows UNC/device/NT paths, and resolves relative to workspace."""
+    raw = (raw_path or "").strip()
+    if not raw:
+        return None, None
+
+    if raw.lower().startswith("file://"):
+        parsed = urllib.parse.urlparse(raw)
+        if parsed.netloc and parsed.netloc.lower() not in ("", "localhost"):
+            return None, f"Access to remote file URI '{raw_path}' is blocked."
+        uri_path = urllib.parse.unquote(parsed.path or "")
+        if re.match(r"^/[a-zA-Z]:", uri_path):
+            uri_path = uri_path[1:]
+        raw = uri_path
+
+    if raw.startswith("\\\\") or raw.startswith("//") or raw.startswith("\\??\\"):
+        return None, f"Access to Windows UNC or device path '{raw_path}' is blocked."
+
+    p = Path(raw) if raw else Path(".")
+    if not p.is_absolute() and workspace:
+        p = Path(workspace) / p
+    return p, None
+
+
+def resolve_workspace_path(path: str, workspace: Optional[str] = None) -> Path:
+    """Resolves a file/dir path against workspace, normalizing file:/// URIs and blocking UNC/device paths."""
+    p, unsafe_reason = normalize_path_and_check_unsafe(path, workspace=workspace)
+    if unsafe_reason:
+        raise ValueError(unsafe_reason)
+    return (p or Path(".")).resolve()
+
+def tool_read_file(path: str, start_line: int = None, end_line: int = None, workspace: Optional[str] = None) -> str:
+    try:
+        p = resolve_workspace_path(path, workspace=workspace)
+    except ValueError as ve:
+        return f"Error: {ve}"
     if not p.exists():
         return f"Error: File '{path}' does not exist."
     if not p.is_file():
@@ -27,9 +63,9 @@ def tool_read_file(path: str, start_line: int = None, end_line: int = None) -> s
     except Exception as e:
         return f"Error reading file: {e}"
 
-def tool_write_file(path: str, content: str, overwrite: bool = True) -> str:
-    p = Path(path).resolve()
+def tool_write_file(path: str, content: str, overwrite: bool = True, workspace: Optional[str] = None) -> str:
     try:
+        p = resolve_workspace_path(path, workspace=workspace)
         p.parent.mkdir(parents=True, exist_ok=True)
         if p.exists() and not overwrite:
             return f"Error: File '{path}' already exists and overwrite=False."
@@ -38,8 +74,11 @@ def tool_write_file(path: str, content: str, overwrite: bool = True) -> str:
     except Exception as e:
         return f"Error writing file: {e}"
 
-def tool_edit_file(path: str, target: str, replacement: str) -> str:
-    p = Path(path).resolve()
+def tool_edit_file(path: str, target: str, replacement: str, workspace: Optional[str] = None) -> str:
+    try:
+        p = resolve_workspace_path(path, workspace=workspace)
+    except ValueError as ve:
+        return f"Error: {ve}"
     if not p.exists():
         return f"Error: File '{path}' does not exist."
     
@@ -197,8 +236,11 @@ def tool_git_diff(path: Optional[str] = None, staged: bool = False, workspace: O
     except Exception as e:
         return f"Error executing git diff: {e}"
 
-def tool_list_dir(path: str = ".") -> str:
-    p = Path(path).resolve()
+def tool_list_dir(path: str = ".", workspace: Optional[str] = None) -> str:
+    try:
+        p = resolve_workspace_path(path, workspace=workspace)
+    except ValueError as ve:
+        return f"Error: {ve}"
     if not p.exists():
         return f"Error: Directory '{path}' does not exist."
     if not p.is_dir():
@@ -285,11 +327,27 @@ def tool_fetch_url(url: str, max_length: int = 4000) -> str:
         return f"Error: Invalid URL scheme. URL must start with http:// or https://: {url}"
 
     try:
+        import ipaddress
         parsed = urllib.parse.urlparse(url)
-        hostname = (parsed.hostname or "").lower()
+        hostname = (parsed.hostname or "").lower().strip("[]")
         blocked_hosts = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254", "metadata.google.internal"}
-        if hostname in blocked_hosts or hostname.startswith("127.") or hostname.startswith("10.") or hostname.startswith("192.168."):
+        if hostname in blocked_hosts or hostname.endswith(".local") or hostname.endswith(".internal"):
             return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
+        try:
+            ip_obj = ipaddress.ip_address(hostname)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast or ip_obj.is_unspecified:
+                return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
+        except ValueError:
+            import socket
+            try:
+                addr_infos = socket.getaddrinfo(hostname, None)
+                for info in addr_infos:
+                    ip_str = info[4][0].split("%")[0]
+                    ip_obj = ipaddress.ip_address(ip_str)
+                    if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast or ip_obj.is_unspecified:
+                        return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
+            except socket.gaierror:
+                pass
     except Exception:
         pass
 
@@ -333,15 +391,17 @@ def tool_fetch_url(url: str, max_length: int = 4000) -> str:
         clean_text = clean_text[:max_length] + f"\n\n... [Content truncated at {max_length} characters]"
     return clean_text
 
-def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30) -> str:
+def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, workspace: Optional[str] = None) -> str:
     """
     Fast regex search across files in path (filters out .git, node_modules, .venv, etc.).
     Returns compact matching file paths, line numbers, and matching lines.
     """
     import re
-    from pathlib import Path
 
-    p = Path(path).resolve()
+    try:
+        p = resolve_workspace_path(path, workspace=workspace).resolve()
+    except ValueError as ve:
+        return f"Error: {ve}"
     if not p.exists():
         return f"Error: Path '{path}' does not exist."
 
@@ -434,6 +494,7 @@ def tool_github(action: str, **kwargs) -> str:
         return "Error: GitHub CLI ('gh') is not installed or not in system PATH."
 
     action = (action or "").lower().strip()
+    cwd = kwargs.get("cwd") or None
     try:
         if action == "create_issue":
             title = str(kwargs.get("title", "")).strip()
@@ -448,7 +509,7 @@ def tool_github(action: str, **kwargs) -> str:
                         cmd.extend(["--label", str(l)])
                 else:
                     cmd.extend(["--label", str(label)])
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=cwd, encoding="utf-8", errors="replace")
             if res.returncode == 0:
                 return f"✔ GitHub issue created successfully:\n{res.stdout.strip()}"
             return f"Error creating GitHub issue (exit {res.returncode}):\n{res.stderr.strip() or res.stdout.strip()}"
@@ -457,7 +518,7 @@ def tool_github(action: str, **kwargs) -> str:
             limit = str(kwargs.get("limit", 10))
             state = str(kwargs.get("state", "open"))
             cmd = [gh_bin, "issue", "list", "--limit", limit, "--state", state]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=cwd, encoding="utf-8", errors="replace")
             if res.returncode == 0:
                 return f"### GitHub Issues ({state}):\n```\n{res.stdout.strip() or 'No issues found.'}\n```"
             return f"Error listing issues: {res.stderr.strip()}"
@@ -467,7 +528,7 @@ def tool_github(action: str, **kwargs) -> str:
             if not issue_id:
                 return "Error: 'issue_id' is required (e.g. '70')."
             cmd = [gh_bin, "issue", "view", issue_id]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=cwd, encoding="utf-8", errors="replace")
             if res.returncode == 0:
                 return res.stdout.strip()
             return f"Error viewing issue #{issue_id}: {res.stderr.strip()}"
@@ -481,7 +542,7 @@ def tool_github(action: str, **kwargs) -> str:
             cmd = [gh_bin, "pr", "create", "--title", title, "--body", body or "Automated PR from AGX"]
             if draft:
                 cmd.append("--draft")
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=cwd, encoding="utf-8", errors="replace")
             if res.returncode == 0:
                 return f"✔ GitHub Pull Request created:\n{res.stdout.strip()}"
             return f"Error creating PR: {res.stderr.strip() or res.stdout.strip()}"
@@ -490,7 +551,7 @@ def tool_github(action: str, **kwargs) -> str:
             limit = str(kwargs.get("limit", 5))
             state = str(kwargs.get("state", "open"))
             cmd = [gh_bin, "pr", "list", "--limit", limit, "--state", state]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, cwd=cwd, encoding="utf-8", errors="replace")
             if res.returncode == 0:
                 return f"### GitHub Pull Requests ({state}):\n```\n{res.stdout.strip() or 'No PRs found.'}\n```"
             return f"Error listing PRs: {res.stderr.strip()}"
@@ -845,36 +906,95 @@ TOOL_SCHEMAS = [
                 "required": ["title", "content"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_steps",
+            "description": "Display and update a live multi-step progress checklist above the prompt (auto-hides once all steps finish).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered list of up to 12 checklist steps.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "Short imperative step title (2-6 words)."},
+                                "status": {"type": "string", "enum": ["pending", "in_progress", "done", "skipped", "failed"]}
+                            },
+                            "required": ["title", "status"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            }
+        }
     }
 ]
+
+def tool_update_steps(steps: List[Dict[str, Any]], agent: Optional[Any] = None) -> str:
+    """Validates and updates the live multi-step checklist on the active agent."""
+    valid_statuses = {"pending", "in_progress", "done", "skipped", "failed"}
+    cleaned: List[Dict[str, str]] = []
+    for item in (steps or [])[:12]:
+        if isinstance(item, dict):
+            title = str(item.get("title", "")).strip()
+            status = str(item.get("status", "pending")).strip().lower()
+            if status not in valid_statuses:
+                status = "pending"
+            if title:
+                cleaned.append({"title": title, "status": status})
+
+    if agent is not None:
+        agent.active_steps = cleaned
+        try:
+            from ui import _invalidate_active_prompt_app
+            _invalidate_active_prompt_app()
+        except Exception:
+            pass
+
+    done_count = sum(1 for s in cleaned if s["status"] in ("done", "skipped"))
+    return f"Updated checklist: {done_count}/{len(cleaned)} steps done."
 
 def execute_tool(
     name: str,
     arguments: dict,
     router: Optional[Any] = None,
     workspace: str = ".",
-    on_progress: Optional[Callable[[str], None]] = None
+    on_progress: Optional[Callable[[str], None]] = None,
+    agent: Optional[Any] = None
 ) -> str:
     """Dispatches a tool call by name with validated arguments."""
     try:
         if name == "read_file":
-            return tool_read_file(
-                path=arguments.get("path"),
-                start_line=arguments.get("start_line"),
-                end_line=arguments.get("end_line")
-            )
+            kwargs = {
+                "path": arguments.get("path"),
+                "start_line": arguments.get("start_line"),
+                "end_line": arguments.get("end_line"),
+            }
+            if workspace and workspace != ".":
+                kwargs["workspace"] = workspace
+            return tool_read_file(**kwargs)
         elif name == "write_file":
-            return tool_write_file(
-                path=arguments.get("path"),
-                content=arguments.get("content", ""),
-                overwrite=arguments.get("overwrite", True)
-            )
+            kwargs = {
+                "path": arguments.get("path"),
+                "content": arguments.get("content", ""),
+                "overwrite": arguments.get("overwrite", True),
+            }
+            if workspace and workspace != ".":
+                kwargs["workspace"] = workspace
+            return tool_write_file(**kwargs)
         elif name == "edit_file":
-            return tool_edit_file(
-                path=arguments.get("path"),
-                target=arguments.get("target", ""),
-                replacement=arguments.get("replacement", "")
-            )
+            kwargs = {
+                "path": arguments.get("path"),
+                "target": arguments.get("target", ""),
+                "replacement": arguments.get("replacement", ""),
+            }
+            if workspace and workspace != ".":
+                kwargs["workspace"] = workspace
+            return tool_edit_file(**kwargs)
         elif name == "run_command":
             cmd_args = {"command": arguments.get("command", "")}
             if "timeout" in arguments:
@@ -883,6 +1003,12 @@ def execute_tool(
                 cmd_args["background"] = arguments["background"]
             if "cwd" in arguments:
                 cmd_args["cwd"] = arguments["cwd"]
+            elif workspace and workspace != ".":
+                try:
+                    if Path(workspace).resolve() != Path.cwd().resolve():
+                        cmd_args["cwd"] = workspace
+                except Exception:
+                    cmd_args["cwd"] = workspace
             return tool_run_command(**cmd_args)
         elif name == "manage_task":
             return tool_manage_task(
@@ -897,7 +1023,10 @@ def execute_tool(
                 workspace=workspace
             )
         elif name == "list_dir":
-            return tool_list_dir(path=arguments.get("path", "."))
+            kwargs = {"path": arguments.get("path", ".")}
+            if workspace and workspace != ".":
+                kwargs["workspace"] = workspace
+            return tool_list_dir(**kwargs)
         elif name == "search_web":
             return tool_search_web(
                 query=arguments.get("query", ""),
@@ -909,11 +1038,22 @@ def execute_tool(
                 max_length=arguments.get("max_length", 4000)
             )
         elif name == "search_files":
-            return tool_search_files(
-                pattern=arguments.get("pattern", ""),
-                path=arguments.get("path", workspace),
-                max_matches=arguments.get("max_matches", 30)
-            )
+            kwargs = {
+                "pattern": arguments.get("pattern", ""),
+                "path": arguments.get("path", workspace),
+                "max_matches": arguments.get("max_matches", 30)
+            }
+            if workspace and workspace != ".":
+                try:
+                    if Path(workspace).resolve() != Path.cwd().resolve():
+                        kwargs["workspace"] = workspace
+                        if "path" not in arguments:
+                            kwargs["path"] = "."
+                except Exception:
+                    kwargs["workspace"] = workspace
+                    if "path" not in arguments:
+                        kwargs["path"] = "."
+            return tool_search_files(**kwargs)
         elif name == "invoke_subagent":
             from subagent import run_subagent
             return run_subagent(
@@ -924,7 +1064,13 @@ def execute_tool(
                 on_progress=on_progress
             )
         elif name == "github":
-            return tool_github(**arguments)
+            gh_kwargs = {
+                k: v for k, v in arguments.items()
+                if k in ("title", "body", "label", "issue_id", "number", "limit", "state", "draft")
+            }
+            if workspace and workspace != ".":
+                gh_kwargs["cwd"] = workspace
+            return tool_github(action=arguments.get("action", ""), **gh_kwargs)
         elif name == "obsidian_write":
             return tool_obsidian_write(
                 title=arguments.get("title", ""),
@@ -932,6 +1078,8 @@ def execute_tool(
                 mode=arguments.get("mode", "append"),
                 folder=arguments.get("folder", "AI-Hafıza")
             )
+        elif name == "update_steps":
+            return tool_update_steps(steps=arguments.get("steps", []), agent=agent)
         else:
             return f"Error: Unknown tool '{name}'."
     except Exception as e:

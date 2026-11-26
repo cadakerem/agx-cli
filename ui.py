@@ -89,6 +89,7 @@ SLASH_COMMAND_DEFS = {
     "/model": "Switch or inspect active model (/model <id>)",
     "/models": "List verified elite coding models table",
     "/thought": "View full reasoning / chain-of-thought of the latest response",
+    "/thinking": "Toggle or set live thinking stream (/thinking [on|off])",
     "/test-loop": "Run test command and autonomously repair failures in a loop (/test-loop <cmd>)",
     "/export": "Export session to Markdown report or PR template (/export, /export pr)",
     "/compact": "Compress and summarize prior dialogue to reclaim 80%+ context tokens (/compact, /comp)",
@@ -124,6 +125,7 @@ SLASH_ALIASES = {
     "/mod": "/model",
     "/mods": "/models",
     "/th": "/thought",
+    "/think": "/thinking",
     "/q": "/queue",
     "/cq": "/clear-queue",
     "/gh": "/github",
@@ -158,7 +160,6 @@ SLASH_ALIASES = {
     "/cls": "/clear",
     "/ex": "/exit",
     "/qu": "/exit",
-    "/q": "/exit",
     "/he": "/help",
     "/h": "/help",
 }
@@ -198,7 +199,7 @@ AVAILABLE_MODELS = [
     },
     {
         "num": "5",
-        "id": "nvidia/nemotron-3-nano-omni-30b-a30b",
+        "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
         "name": "Nvidia NIM (nemotron-30b)",
         "provider": "NVIDIA",
         "params": "30B",
@@ -359,6 +360,8 @@ class AGXCompleter(Completer):
         if text.startswith("/"):
             # Model completion when typing /model or /mo
             if text.lower().startswith("/model ") or text.lower().startswith("/mo "):
+                if "\n" in text:
+                    return
                 parts = text.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
                 for m in get_active_available_models():
@@ -366,7 +369,7 @@ class AGXCompleter(Completer):
                         yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
                 return
 
-            if " " not in text:
+            if " " not in text and "\n" not in text:
                 typed = text.lower()
                 for cmd, desc in SLASH_COMMAND_DEFS.items():
                     if cmd.startswith(typed):
@@ -381,11 +384,11 @@ class AGXCompleter(Completer):
                         yield Completion(skill_cmd, start_position=-len(text), display=skill_cmd, display_meta=f"Skill • {desc}")
             return
 
-        # 2. File picker completion with '@' anywhere in the prompt
-        word_before = document.get_word_before_cursor(WORD=True)
-        if "@" in word_before:
-            at_idx = word_before.rfind("@")
-            prefix = word_before[at_idx + 1:].lower()
+        # 2. File picker completion with '@' only at token start (avoids false triggers on emails)
+        at_match = re.search(r'(?:^|[\s\(\[\{])(@[^\s]*)$', text)
+        if at_match:
+            token = at_match.group(1)
+            prefix = token[1:].lower()
             files = self.get_workspace_files()
             for rel_path, sz in files:
                 rel_lower = rel_path.lower()
@@ -393,7 +396,7 @@ class AGXCompleter(Completer):
                     meta = f"File • {self._format_size(sz)}"
                     yield Completion(
                         f"@{rel_path}",
-                        start_position=-len(word_before[at_idx:]),
+                        start_position=-len(token),
                         display=f"@{rel_path}",
                         display_meta=meta
                     )
@@ -453,9 +456,16 @@ def print_help():
     table.add_row("/models", "/mods", "List verified elite coding models table")
     table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
     table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
+    table.add_row("/thinking [on|off]", "/think", "Toggle live streaming of model thinking")
+    table.add_row("/compact", "/comp", "Compact conversation history to reclaim context tokens")
+    table.add_row("/test-loop [cmd]", "/loop, /tdd", "Run tests and autonomously repair failures in a loop")
+    table.add_row("/approval [mode]", "/yolo, /safe", "Configure approval mode (auto, smart, strict)")
+    table.add_row("/keys, /key <p> <v>", "/apikeys", "Inspect or save provider API keys")
+    table.add_row("/tasks, /kill <id>", "/task, /ps", "List or terminate background tasks")
     table.add_row("/export [pr]", "/exp", "Export session to Markdown report or PR template")
     table.add_row("/queue", "/q", "View pending background prompt queue")
     table.add_row("/clear-queue", "/cq", "Clear all queued prompts")
+    table.add_row("/stop, /cancel", "/abort", "Cancel current turn and clear prompt queue")
     table.add_row("/github [cmd]", "/gh", "Interact with GitHub issues & PRs (/gh list, prs, view)")
     table.add_row("/git [cmd]", "/g", "Direct Git integration (/git status, diff, commit, log)")
     table.add_row("/remote-control", "/remote, /rc", "Start on-demand Telegram Remote Control bridge")
@@ -1078,13 +1088,119 @@ def print_rules():
     )
     console.print(panel)
 
+def format_steps_checklist_lines(steps: List[Dict[str, str]], max_cols: int = 80) -> List[List[Tuple[str, str]]]:
+    """Formats up to 7 active steps cleanly with summary header (auto-hides once all done/skipped)."""
+    if not steps:
+        return []
+    if all(s.get("status") in ("done", "skipped") for s in steps):
+        return []
+
+    total = len(steps)
+    done_count = sum(1 for s in steps if s.get("status") == "done")
+    skipped_count = sum(1 for s in steps if s.get("status") == "skipped")
+    failed_count = sum(1 for s in steps if s.get("status") == "failed")
+
+    summary_parts = [f"{done_count}/{total} steps"]
+    if skipped_count:
+        summary_parts.append(f"{skipped_count} skipped")
+    if failed_count:
+        summary_parts.append(f"{failed_count} failed")
+    header_line: List[Tuple[str, str]] = [
+        ("fg:#8be9fd bold", "≡ "),
+        ("fg:#aaaaaa bold", " · ".join(summary_parts)),
+    ]
+
+    max_visible = 7
+    if total <= max_visible:
+        start, end = 0, total
+    else:
+        focus = next((i for i, s in enumerate(steps) if s.get("status") == "in_progress"), None)
+        if focus is None:
+            focus = next((i for i, s in enumerate(steps) if s.get("status") == "pending"), 0)
+        start = max(0, min(focus - 3, total - max_visible))
+        end = start + max_visible
+
+    lines: List[List[Tuple[str, str]]] = [header_line]
+    if start > 0:
+        lines.append([("fg:#6272a4", f"  ⋮ {start} earlier")])
+
+    icon_map = {
+        "in_progress": ("●", "fg:#8be9fd bold", "fg:#f8f8f2 bold"),
+        "done": ("✔", "fg:#50fa7b bold", "fg:#6272a4"),
+        "skipped": ("⊘", "fg:#f1fa8c", "fg:#6272a4"),
+        "failed": ("✖", "fg:#ff5555 bold", "fg:#ff5555"),
+        "pending": ("○", "fg:#6272a4", "fg:#aaaaaa"),
+    }
+
+    for s in steps[start:end]:
+        st = s.get("status", "pending")
+        icon, icon_style, text_style = icon_map.get(st, icon_map["pending"])
+        title = str(s.get("title", ""))
+        avail = max(12, max_cols - 6)
+        if len(title) > avail:
+            title = title[:avail - 3] + "..."
+        lines.append([(icon_style, f"  {icon} "), (text_style, title)])
+
+    if end < total:
+        lines.append([("fg:#6272a4", f"  ⋮ {total - end} more")])
+
+    return lines
+
+
+def get_live_terminal_columns() -> int:
+    """Returns live terminal width from active prompt_toolkit output, or falls back to shutil."""
+    try:
+        from prompt_toolkit.application.current import get_app_or_none
+        app = get_app_or_none()
+        if app is not None and app.output is not None and type(app.output).__name__ != "DummyOutput":
+            return app.output.get_size().columns
+    except Exception:
+        pass
+    return shutil.get_terminal_size().columns
+
+
+def is_patch_stdout_active() -> bool:
+    """Returns True when sys.stdout is currently wrapped by prompt_toolkit's StdoutProxy."""
+    return hasattr(sys.stdout, "_flush_queue")
+
+
+def _invalidate_active_prompt_app():
+    """Thread-safely triggers prompt_toolkit redraw so live status renders inside the prompt layout."""
+    try:
+        from prompt_toolkit.application.current import get_app_or_none
+        app = get_app_or_none()
+        if app is not None and app.is_running and getattr(app, "loop", None):
+            app.loop.call_soon_threadsafe(app.invalidate)
+    except Exception:
+        pass
+
+
 class UIStreamHandler:
+    _THINKING_FRAMES = [
+        ("·", "#6272a4"),
+        ("•", "#8be9fd"),
+        ("●", "#bd93f9"),
+        ("◉", "#ff79c6"),
+        ("●", "#bd93f9"),
+        ("•", "#8be9fd"),
+    ]
+    _TOOL_FRAMES = [
+        ("·", "#ffb86c"),
+        ("•", "#ffb86c"),
+        ("●", "#ffd700"),
+        ("◉", "#ffffff"),
+        ("●", "#ffd700"),
+        ("•", "#ffb86c"),
+    ]
+
     def __init__(self, verbose_thought: bool = False):
         self.verbose_thought = verbose_thought
         self.reasoning_buffer = ""
         self.last_thought_text = ""
         self.content_buffer = ""
         self.thought_start_time: Optional[float] = None
+        self.first_reasoning_time: Optional[float] = None
+        self.thought_rendered: bool = False
         self.tool_start_time: float = 0
         self.current_tool_name: str = ""
         self.current_tool_detail: str = ""
@@ -1094,7 +1210,65 @@ class UIStreamHandler:
         self.thinking_thread: Optional[threading.Thread] = None
         self.tool_stop_event = threading.Event()
         self.tool_thread: Optional[threading.Thread] = None
+        self._is_thinking: bool = False
+        self._is_tool_running: bool = False
+        self._pulse_idx: int = 0
+        self._verbose_line_buffer: str = ""
+        self._verbose_has_output: bool = False
         self.streamer = MarkdownStreamer(console)
+
+    @staticmethod
+    def _hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
+        h = hex_color.lstrip("#")
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+    @staticmethod
+    def _clamp(text: str, max_len: int) -> str:
+        if max_len <= 0:
+            return ""
+        if len(text) <= max_len:
+            return text
+        return text[:max(1, max_len - 3)] + "..." if max_len > 3 else text[:max_len]
+
+    def get_live_status_fragments(self, max_cols: Optional[int] = None) -> List[Tuple[str, str]]:
+        """Returns prompt_toolkit formatted fragments for the live thinking/tool status line."""
+        if max_cols is None:
+            max_cols = max(20, get_live_terminal_columns() - 3)
+
+        if self._is_thinking and self.thought_start_time is not None:
+            char, hex_color = self._THINKING_FRAMES[self._pulse_idx % len(self._THINKING_FRAMES)]
+            ref_start = self.first_reasoning_time or self.thought_start_time
+            elapsed = max(0.0, time.time() - ref_start)
+            suffix = f" ({elapsed:.1f}s)"
+            status = self._clamp(self.thinking_status, max(8, max_cols - 2 - len(suffix)))
+            return [
+                (f"fg:{hex_color} bold", char),
+                ("", " "),
+                ("fg:#e5c07b bold", status),
+                ("fg:#888888", suffix),
+            ]
+
+        if self._is_tool_running:
+            char, hex_color = self._TOOL_FRAMES[self._pulse_idx % len(self._TOOL_FRAMES)]
+            elapsed = max(0.0, time.time() - (self.tool_start_time or time.time()))
+            suffix = f" ({elapsed:.1f}s)"
+            verb = self.tool_verb or "Running"
+            detail = self.current_tool_detail or ""
+            avail_detail = max(0, max_cols - 2 - len(verb) - 1 - len(suffix))
+            detail_seg = f" {self._clamp(detail, avail_detail)}" if (detail and avail_detail > 3) else ""
+            return [
+                (f"fg:{hex_color} bold", char),
+                ("", " "),
+                ("fg:#ffb86c bold", verb),
+                ("fg:#e6edf3", detail_seg),
+                ("fg:#888888", suffix),
+            ]
+
+        return []
+
+    def get_live_status(self) -> str:
+        """Returns plain-text representation of active live thinking/tool status, or '' if idle."""
+        return "".join(text for _, text in self.get_live_status_fragments())
 
     def on_route_selected(self, model_id: str, reason: str):
         if "fallback" in reason.lower() or "switch" in reason.lower() or "limit" in reason.lower():
@@ -1110,39 +1284,70 @@ class UIStreamHandler:
     def update_status(self, new_status: str):
         """Dynamically updates the live thinking status message (e.g. rate limit, fallback, retry)."""
         self.thinking_status = new_status
+        if is_patch_stdout_active():
+            _invalidate_active_prompt_app()
+
+    def _run_pulse_loop(self, stop_event: threading.Event, is_thinking: bool):
+        """Shared live pulse loop: invalidates prompt layout under patch_stdout, or draws VT line on standalone TTY."""
+        while not stop_event.is_set():
+            self._pulse_idx += 1
+            if is_patch_stdout_active():
+                _invalidate_active_prompt_app()
+            elif sys.stdout.isatty():
+                max_cols = max(20, get_live_terminal_columns() - 3)
+                if is_thinking:
+                    char, hex_color = self._THINKING_FRAMES[self._pulse_idx % len(self._THINKING_FRAMES)]
+                    r, g, b = self._hex_to_rgb(hex_color)
+                    ref_start = self.first_reasoning_time or self.thought_start_time or time.time()
+                    elapsed = max(0.0, time.time() - ref_start)
+                    suffix = f" ({elapsed:.1f}s)"
+                    status = self._clamp(self.thinking_status, max(8, max_cols - 2 - len(suffix)))
+                    line_ansi = f"\r\033[K\033[1;38;2;{r};{g};{b}m{char}\033[0m \033[1;38;2;229;192;123m{status}\033[0m \033[2m{suffix}\033[0m"
+                else:
+                    char, hex_color = self._TOOL_FRAMES[self._pulse_idx % len(self._TOOL_FRAMES)]
+                    r, g, b = self._hex_to_rgb(hex_color)
+                    elapsed = time.time() - (self.tool_start_time or time.time())
+                    suffix = f" ({elapsed:.1f}s)"
+                    avail_detail = max(0, max_cols - 2 - len(self.tool_verb) - 1 - len(suffix))
+                    detail_seg = f" {self._clamp(self.current_tool_detail, avail_detail)}" if (self.current_tool_detail and avail_detail > 3) else ""
+                    line_ansi = f"\r\033[K\033[1;38;2;{r};{g};{b}m{char}\033[0m \033[1;38;2;255;184;108m{self.tool_verb}\033[0m\033[37m{detail_seg}\033[0m\033[2m{suffix}\033[0m"
+                try:
+                    sys.stdout.write(line_ansi)
+                    sys.stdout.flush()
+                except Exception:
+                    break
+            stop_event.wait(0.08)
 
     def _run_thinking_pulse(self):
-        # Pulsing circle: dot expands and shrinks with breathing colors (identical to Antigravity UI)
-        frames = [
-            ("·", (98, 114, 164)),
-            ("•", (139, 233, 253)),
-            ("●", (189, 147, 249)),
-            ("◉", (255, 121, 198)),
-            ("●", (189, 147, 249)),
-            ("•", (139, 233, 253)),
-        ]
-        idx = 0
-        while not self.thinking_stop_event.is_set():
-            char, (r, g, b) = frames[idx % len(frames)]
-            elapsed = time.time() - (self.thought_start_time or time.time())
+        self._run_pulse_loop(self.thinking_stop_event, is_thinking=True)
+
+    def _stop_thinking_spinner(self):
+        self._is_thinking = False
+        self.thinking_stop_event.set()
+        if self.thinking_thread:
             try:
-                sys.stdout.write(f"\r\033[K\033[1;38;2;{r};{g};{b}m{char}\033[0m \033[1;38;2;229;192;123m{self.thinking_status}\033[0m \033[2m({elapsed:.1f}s)\033[0m")
-                sys.stdout.flush()
+                self.thinking_thread.join(timeout=0.25)
             except Exception:
-                break
-            idx += 1
-            time.sleep(0.08)
+                pass
+            self.thinking_thread = None
 
     def start_thinking(self):
         """Called immediately when router initiates inference to provide live feedback."""
         self._flush_thought()
         self._flush_tool()
         self.thought_start_time = time.time()
+        self.first_reasoning_time = None
         self.thinking_status = "Thinking..."
         self.thinking_stop_event.clear()
         self.thought_rendered = True
+        self._is_thinking = True
+        self._pulse_idx = 0
 
-        if sys.stdout.isatty():
+        if is_patch_stdout_active():
+            self.thinking_thread = threading.Thread(target=self._run_thinking_pulse, daemon=True)
+            self.thinking_thread.start()
+            _invalidate_active_prompt_app()
+        elif sys.stdout.isatty():
             self.thinking_thread = threading.Thread(target=self._run_thinking_pulse, daemon=True)
             self.thinking_thread.start()
         else:
@@ -1152,31 +1357,37 @@ class UIStreamHandler:
             except Exception:
                 pass
 
+    def _flush_verbose_reasoning(self):
+        if self._verbose_line_buffer:
+            console.print(Text(self._verbose_line_buffer, style="dim italic #8be9fd"))
+            self._verbose_line_buffer = ""
+        self._verbose_has_output = False
+
     def _flush_thought(self):
-        self.thinking_stop_event.set()
-        if self.thinking_thread:
-            try:
-                self.thinking_thread.join(timeout=0.25)
-            except Exception:
-                pass
-            self.thinking_thread = None
+        self._stop_thinking_spinner()
+        self._flush_verbose_reasoning()
 
         if self.thought_start_time is not None:
-            duration = max(0.1, time.time() - self.thought_start_time)
+            ref_start = self.first_reasoning_time or self.thought_start_time
+            duration = max(0.1, time.time() - ref_start)
+            patch_active = is_patch_stdout_active()
             try:
-                if sys.stdout.isatty():
-                    sys.stdout.write(f"\r\033[K\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
+                if sys.stdout.isatty() and not patch_active:
+                    sys.stdout.write("\r\033[K")
                     sys.stdout.flush()
-                else:
-                    sys.stdout.write(f"\033[1;38;2;98;114;164m●\033[0m \033[1;38;2;229;192;123mThought\033[0m \033[2mfor {duration:.1f}s\033[0m\n")
-                    sys.stdout.flush()
-            except Exception:
                 console.print(f"[bold #6272a4]●[/bold #6272a4] [bold #e5c07b]Thought[/bold #e5c07b] [dim]for {duration:.1f}s[/dim]")
+            except Exception:
+                sys.stdout.write(f"● Thought for {duration:.1f}s\n")
+                sys.stdout.flush()
             self.reasoning_buffer = ""
             self.thought_start_time = None
+            self.first_reasoning_time = None
             self.thought_rendered = False
+            if patch_active:
+                _invalidate_active_prompt_app()
 
     def _flush_tool(self):
+        self._is_tool_running = False
         self.tool_stop_event.set()
         if self.tool_thread:
             try:
@@ -1184,16 +1395,34 @@ class UIStreamHandler:
             except Exception:
                 pass
             self.tool_thread = None
+        if is_patch_stdout_active():
+            _invalidate_active_prompt_app()
 
     def on_reasoning(self, chunk: str):
+        if self.first_reasoning_time is None and chunk:
+            self.first_reasoning_time = time.time()
         clean_chunk = re.sub(r'(\d)[\uFE0E\uFE0F]?\u20E3', r'\1.', chunk)
         clean_chunk = sanitize_surrogates(clean_chunk)
         self.reasoning_buffer += clean_chunk
         self.last_thought_text += clean_chunk
 
         if self.verbose_thought:
-            self._flush_thought()
-            console.print(f"[dim italic #8be9fd]{clean_chunk}[/dim italic #8be9fd]", end="")
+            if self._is_thinking:
+                self._stop_thinking_spinner()
+                if sys.stdout.isatty() and not is_patch_stdout_active():
+                    try:
+                        sys.stdout.write("\r\033[K")
+                        sys.stdout.flush()
+                    except Exception:
+                        pass
+                elif is_patch_stdout_active():
+                    _invalidate_active_prompt_app()
+
+            self._verbose_has_output = True
+            self._verbose_line_buffer += clean_chunk
+            while "\n" in self._verbose_line_buffer:
+                line, self._verbose_line_buffer = self._verbose_line_buffer.split("\n", 1)
+                console.print(Text(line, style="dim italic #8be9fd"))
 
     def on_content(self, chunk: str):
         # The thinking indicator flushes the moment real content starts streaming
@@ -1208,25 +1437,7 @@ class UIStreamHandler:
         self._flush_thought()
 
     def _run_tool_pulse(self):
-        frames = [
-            ("·", (255, 184, 108)),
-            ("•", (255, 184, 108)),
-            ("●", (255, 215, 0)),
-            ("◉", (255, 255, 255)),
-            ("●", (255, 215, 0)),
-            ("•", (255, 184, 108)),
-        ]
-        idx = 0
-        while not self.tool_stop_event.is_set():
-            char, (r, g, b) = frames[idx % len(frames)]
-            elapsed = time.time() - (self.tool_start_time or time.time())
-            try:
-                sys.stdout.write(f"\r\033[K\033[1;38;2;{r};{g};{b}m{char}\033[0m \033[1;38;2;255;184;108m{self.tool_verb}\033[0m \033[37m{self.current_tool_detail}\033[0m \033[2m({elapsed:.1f}s)\033[0m")
-                sys.stdout.flush()
-            except Exception:
-                break
-            idx += 1
-            time.sleep(0.08)
+        self._run_pulse_loop(self.tool_stop_event, is_thinking=False)
 
     def on_tool_start(self, name: str, args: dict):
         self._flush_thought()
@@ -1274,13 +1485,20 @@ class UIStreamHandler:
         self.tool_verb = verb
 
         self.tool_stop_event.clear()
-        if sys.stdout.isatty():
+        self._is_tool_running = True
+        self._pulse_idx = 0
+        if is_patch_stdout_active():
+            self.tool_thread = threading.Thread(target=self._run_tool_pulse, daemon=True)
+            self.tool_thread.start()
+            _invalidate_active_prompt_app()
+        elif sys.stdout.isatty():
             self.tool_thread = threading.Thread(target=self._run_tool_pulse, daemon=True)
             self.tool_thread.start()
         else:
             console.print(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]")
 
     def on_tool_finish(self, name: str, result: str):
+        patch_active = is_patch_stdout_active()
         self._flush_tool()
         duration = max(0.1, time.time() - self.tool_start_time)
         detail = self.current_tool_detail
@@ -1313,7 +1531,7 @@ class UIStreamHandler:
             dot_color = "bold green"
             verb = "Done"
 
-        if sys.stdout.isatty():
+        if sys.stdout.isatty() and not patch_active:
             try:
                 sys.stdout.write("\r\033[K")
                 sys.stdout.flush()
@@ -1334,8 +1552,7 @@ class UIStreamHandler:
         self.streamer.flush()
         sys.stdout.write("\n")
         sys.stdout.flush()
-        sys.stdout.write("\n")
-        sys.stdout.flush()
+        _invalidate_active_prompt_app()
 
 class SafeFileHistory(FileHistory):
     """FileHistory that guarantees all strings are cleansed of invalid surrogate characters before UTF-8 writing."""
@@ -1363,7 +1580,12 @@ def create_prompt_session(
     def on_tab(event):
         b = event.current_buffer
         if b.complete_state:
-            b.complete_next()
+            comps = getattr(b.complete_state, "completions", [])
+            if len(comps) == 1:
+                b.apply_completion(comps[0])
+                b.cancel_completion()
+            else:
+                b.complete_next()
         else:
             b.start_completion(select_first=True)
 
@@ -1391,9 +1613,8 @@ def create_prompt_session(
                 cand_text = top_cand.text.lower()
                 typed = b.text.lower()
 
-                # If user was completing a file with @, accept top cand and keep prompt open
-                word_before = b.document.get_word_before_cursor(WORD=True)
-                if "@" in word_before and "@" in top_cand.text:
+                # If user was completing a file with @ at token boundary, accept top cand and keep prompt open
+                if top_cand.text.startswith("@") and re.search(r'(?:^|[\s\(\[\{])@[^\s]*$', b.document.text_before_cursor):
                     b.apply_completion(top_cand)
                     b.cancel_completion()
                     b.insert_text(" ")
@@ -1496,7 +1717,7 @@ def create_prompt_session(
         output=output
     )
     # Prevent default buffer window from expanding to the full terminal height,
-    # ensuring the toolbar sits snugly inline right under the prompt!
+    # and mount live thinking/tool status line above the prompt box to avoid patch_stdout bleed.
     try:
         def _find_default_buffer_window(container):
             for c in getattr(container, 'children', []):
@@ -1517,6 +1738,60 @@ def create_prompt_session(
         win = _find_default_buffer_window(session.layout.container)
         if win:
             win.dont_extend_height = to_filter(True)
+
+        if agent is not None and hasattr(session.layout.container, 'children'):
+            from prompt_toolkit.layout.containers import ConditionalContainer
+            from prompt_toolkit.layout.controls import FormattedTextControl
+            from prompt_toolkit.filters import Condition
+            from prompt_toolkit.application.current import get_app_or_none
+
+            def _get_live_status_fragments():
+                handler = getattr(agent, "_active_ui_handler", None)
+                if not handler:
+                    return []
+                cols = get_live_terminal_columns()
+                return handler.get_live_status_fragments(max_cols=max(20, cols - 3))
+
+            live_status_row = ConditionalContainer(
+                Window(
+                    FormattedTextControl(_get_live_status_fragments),
+                    height=1,
+                    dont_extend_height=True,
+                ),
+                filter=Condition(
+                    lambda: bool(
+                        getattr(agent, "_active_ui_handler", None)
+                        and agent._active_ui_handler.get_live_status()
+                    )
+                ),
+            )
+
+            def _get_steps_fragments():
+                steps = getattr(agent, "active_steps", None) or []
+                if not steps:
+                    return []
+                cols = get_live_terminal_columns()
+                lines = format_steps_checklist_lines(steps, max_cols=max(20, cols - 3))
+                frags: List[Tuple[str, str]] = []
+                for idx_l, line_frags in enumerate(lines):
+                    if idx_l > 0:
+                        frags.append(("", "\n"))
+                    frags.extend(line_frags)
+                return frags
+
+            steps_checklist_row = ConditionalContainer(
+                Window(
+                    FormattedTextControl(_get_steps_fragments),
+                    dont_extend_height=True,
+                ),
+                filter=Condition(
+                    lambda: bool(
+                        format_steps_checklist_lines(getattr(agent, "active_steps", None) or [])
+                    )
+                ),
+            )
+            session.layout.container.children.insert(0, steps_checklist_row)
+            session.layout.container.children.insert(0, live_status_row)
     except Exception:
         pass
 

@@ -11,9 +11,12 @@ from agx.remote import load_telegram_config, TelegramClient, TelegramRemoteBridg
 
 class TestRemoteBridge(unittest.TestCase):
     def test_load_config(self):
-        token, ids = load_telegram_config()
-        self.assertTrue(len(token) > 0, "Bot token should not be empty")
-        self.assertIn(5716841896, ids, "User chat ID 5716841896 should be in allowed IDs")
+        from pathlib import Path
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "123456:TEST_TOKEN", "TELEGRAM_CHAT_ID": "999999"}, clear=False):
+            with patch("agx.remote.CONFIG_PATH", Path("/nonexistent/telegram.json")):
+                token, ids = load_telegram_config()
+        self.assertEqual(token, "123456:TEST_TOKEN")
+        self.assertIn(999999, ids)
 
     def test_telegram_client_chunking(self):
         client = TelegramClient("test_token")

@@ -146,14 +146,12 @@ agx --remote                        # Start with Telegram bridge active
 pytest -v
 ```
 
-## 🤝 Contributing
-Contributions, issues, and feature requests are welcome!
+## 🧑‍💻 Developer & Contributions
+Developed by Kerem Barbaros Karnabat ([@cadakerem](https://github.com/cadakerem)).
 
-1. Fork the repository.
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`).
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`).
-4. Push to the branch (`git push origin feature/AmazingFeature`).
-5. Open a Pull Request.
+> **Note on Repository Structure:** The core implementation is modularized under `src/agx/`, with unit tests in `tests/`.
+
+Contributions, issues, and feature requests are welcome! Feel free to check the [Issues page](../../issues).
 
 ## 📜 License
 This project is licensed under the [MIT License](LICENSE).

@@ -203,7 +203,7 @@ class TestPhase2ParityAndHardening(unittest.TestCase):
         try:
             TRACKER.data.setdefault("providers", {})["gemini"] = {"requests": 10, "tokens": 100}
             TRACKER.data.setdefault("providers", {})["openrouter"] = {"requests": 5, "tokens": 100}
-            with patch.dict("config.KEYS", {"GEMINI_API_KEY": "g", "OPENROUTER_API_KEY": "o"}, clear=True):
+            with patch.dict("agx.config.KEYS", {"GEMINI_API_KEY": "g", "OPENROUTER_API_KEY": "o"}, clear=True):
                 bridge._handle_command(5716841896, "/usage")
         finally:
             TRACKER.data["providers"] = orig_providers

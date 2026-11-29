@@ -421,7 +421,7 @@ def print_agx_customizations(agent):
 
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()
-    console.print(f"[bold cyan]▲ Antigravity-X[/bold cyan] [dim](agy-free) • {len(skills)} skills • AI-Brain active • Type /help[/dim]\n")
+    console.print(f"[bold cyan]▲ AGX (Antigravity-X)[/bold cyan] [dim]• {len(skills)} skills • AI-Brain active • Type /help[/dim]\n")
 
 def print_conversation_compacted(old_tokens: int = 0, new_tokens: int = 0, pct: float = 0.0):
     """

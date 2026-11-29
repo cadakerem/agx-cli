@@ -10,7 +10,7 @@
 [![Tests](https://img.shields.io/badge/Tests-151%20Suite%20(150%20Pass%2C%201%20Unix--Only%20Skip)-brightgreen.svg)](https://github.com/cadakerem/Sandbox)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **AGX** is an elite, high-throughput autonomous CLI pair-programming agent replicating and expanding upon the **Google Antigravity (`agy`)** terminal experience with zero API cost. Engineered with a multi-cloud smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), Antigravity-style arrow key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input and Microsoft Edge Neural voice synthesis.
+> **AGX** is an open-source, multi-provider autonomous CLI pair-programming agent inspired by modern agentic terminals (such as **Google Antigravity**). Engineered with a smart intent router (Google Gemini 1M Context, Groq 120B LPU, OpenRouter 550B Free, Nvidia NIM), arrow-key reasoning effort toggles (`LOW` / `MED` / `HIGH`), dynamic sub-agent research delegation, background daemon supervision, visual unified diff reviews, and a concurrent dual-screen Telegram remote bridge with Groq Whisper voice input and Microsoft Edge Neural voice synthesis.
 
 ---
 
@@ -20,8 +20,8 @@
   * **⚡ Fast Chat & Commands (Groq 120B LPU):** 250–300+ tok/s, 1,000 requests/day perpetual free tier. Instant response for conversation, shell tools, git, and quick refactors with zero latency.
   * **📚 Large Context & Codebase Exploration (Google Gemini 3.8 Flash):** **1,000,000 Token Context Window** with 1,500 requests/day free tier. Reads entire repositories, multi-file contexts, and extensive diffs without truncation or rate limits.
   * **🏗️ Deep Reasoning & System Architecture:** Tunable **Gemini 3.8 Flash High** (24,576 tokens Chain-of-Thought) and **OpenRouter Nemotron 550B MoE Free** (`nvidia/nemotron-3-ultra-550b-a55b:free`).
-  * **🛡️ Credit Preservation Shield:** Conserves direct Nvidia NIM evaluation credits by defaulting heavy reasoning to free Gemini High CoT and OpenRouter 550B.
-* **⚡ Native Global CLI Entrypoints (`agx` & `agy-free`):**
+  * **🛡️ Credit Preservation Shield:** Conserves paid/limited Nvidia NIM evaluation credits by defaulting heavy reasoning to free-tier Gemini High CoT and OpenRouter 550B.
+* **⚡ Native Global CLI Entrypoint (`agx`):**
   * One-command universal installation on Linux, macOS, and Windows. Run `agx` from any directory in any shell.
 * **🎛️ Antigravity Interactive Reasoning Effort Selector (`← / →`):**
   * In the `/model` interactive picker, navigate with `↑ / ↓` and press `← / →` (Left / Right arrow keys) on supported models (e.g. Gemini 3.8 Flash) to dynamically cycle reasoning effort:
@@ -48,7 +48,7 @@
   * High-contrast Monokai syntax diffs before applying any file modifications (`+ green`, `- red`, `@@ cyan`).
   * Full human-in-the-loop protection across three modes: `smart` (default), `auto` (YOLO), and `strict`.
 * **📡 Dual-Screen Concurrent Telegram Remote Bridge (`/remote`):**
-  * Non-blocking daemon thread enabling simultaneous input from desktop terminal and mobile Telegram bot (`@your_agx_bot`).
+  * Non-blocking daemon thread enabling simultaneous input from desktop terminal and your private mobile Telegram bot.
   * Full live mirroring of thoughts, tool executions, and file diffs.
 * **🔄 Self-Healing Autonomous Test Loop (`/test-loop`, `/tdd`):**
   * Executes test suites, intercepts stacktraces, passes logs to the agent, applies surgical fixes, and verifies resolution in an automated loop.
@@ -155,7 +155,7 @@ cd Sandbox/agx
 ```bash
 pip install -e .
 ```
-*(Automatically creates `agx` and `agy-free` executable commands in your PATH)*
+*(Automatically creates the `agx` executable command in your PATH)*
 
 ### 2. Configure Credentials
 
@@ -192,9 +192,6 @@ agx -r
 
 # Start directly with Telegram Remote Bridge active
 agx --remote
-
-# Antigravity-Free alias
-agy-free
 ```
 
 ---
@@ -260,7 +257,7 @@ AGX includes a production-grade, concurrent **Telegram Remote Bridge** (`remote.
 
 You can speak naturally to AGX using Telegram voice notes (in Turkish or English):
 
-1. Open your Telegram chat with your AGX bot (e.g. `@your_agx_bot`).
+1. Open your Telegram chat with your configured AGX bot (e.g. `@your_agx_bot`).
 2. **Hold the microphone button**, speak your prompt (e.g., *"Tüm testleri çalıştır ve hataları düzelt"*, *"Router dosyasına yeni model ekle"*), and release.
 3. AGX automatically:
    - Downloads the `.ogg`/`.opus` audio file from Telegram.

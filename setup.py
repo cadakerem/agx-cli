@@ -36,7 +36,6 @@ setup(
     entry_points={
         "console_scripts": [
             "agx=cli:main",
-            "agy-free=cli:main",
         ],
     },
     python_requires=">=3.10",

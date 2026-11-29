@@ -1,6 +1,6 @@
 ﻿# ==============================================================================
 # AGX — Universal Installer for Windows PowerShell
-# Installs AGX dependencies and registers global 'agx' and 'agy-free' CLI binaries.
+# Installs AGX dependencies and registers the global 'agx' CLI binary.
 # ==============================================================================
 
 [CmdletBinding()]
@@ -62,19 +62,9 @@ $AgxPs1 = Join-Path $BinDir "agx.ps1"
 $Ps1Content = "& `"$PyExe`" `"$CliPy`" `$args"
 [System.IO.File]::WriteAllText($AgxPs1, $Ps1Content, [System.Text.Encoding]::UTF8)
 
-# agy-free.cmd
-$AgyFreeCmd = Join-Path $BinDir "agy-free.cmd"
-Copy-Item -Path $AgxCmd -Destination $AgyFreeCmd -Force
-
-# agy-free.ps1
-$AgyFreePs1 = Join-Path $BinDir "agy-free.ps1"
-Copy-Item -Path $AgxPs1 -Destination $AgyFreePs1 -Force
-
 Write-Host "✔ Registered executable commands:" -ForegroundColor Green
 Write-Host "   • $AgxCmd"
 Write-Host "   • $AgxPs1"
-Write-Host "   • $AgyFreeCmd"
-Write-Host "   • $AgyFreePs1"
 
 # 5. Check PATH Environment Variable
 $UserPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
@@ -89,6 +79,5 @@ Write-Host ""
 Write-Host "🎉 AGX installation complete!" -ForegroundColor Green
 Write-Host "You can now run AGX from any terminal using:"
 Write-Host "  agx         # Interactive pair-programming terminal" -ForegroundColor Cyan
-Write-Host "  agy-free    # Antigravity-Free alias" -ForegroundColor Cyan
 Write-Host "  agx -h      # View all available CLI flags" -ForegroundColor Cyan
 Write-Host ""

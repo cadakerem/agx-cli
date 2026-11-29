@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # AGX — Universal Installer for Linux & macOS
-# Installs AGX dependencies and registers global 'agx' and 'agy-free' CLI binaries.
+# Installs AGX dependencies and registers the global 'agx' CLI binary.
 # ==============================================================================
 
 set -e
@@ -97,11 +97,8 @@ exec "$PY_BIN" "$AGX_DIR/cli.py" "\$@"
 EOF
 chmod +x "$LAUNCHER"
 
-ln -sf "$LAUNCHER" "$BIN_DIR/agy-free"
-
-echo -e "${GREEN}✔ Registered executable binaries:${RESET}"
+echo -e "${GREEN}✔ Registered executable binary:${RESET}"
 echo -e "   • $LAUNCHER"
-echo -e "   • $BIN_DIR/agy-free"
 
 # 6. Check PATH Environment
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
@@ -126,5 +123,4 @@ fi
 echo -e "\n${BOLD}${GREEN}🎉 AGX installation complete!${RESET}"
 echo -e "You can now run AGX from any directory using:\n"
 echo -e "  ${BOLD}${CYAN}agx${RESET}         # Interactive pair-programming terminal"
-echo -e "  ${BOLD}${CYAN}agy-free${RESET}    # Antigravity-Free alias"
 echo -e "  ${BOLD}${CYAN}agx -h${RESET}      # View all available CLI flags\n"

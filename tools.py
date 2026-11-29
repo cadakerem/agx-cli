@@ -25,6 +25,9 @@ def normalize_path_and_check_unsafe(raw_path: str, workspace: Optional[str] = No
     if raw.startswith("\\\\") or raw.startswith("//") or raw.startswith("\\??\\"):
         return None, f"Access to Windows UNC or device path '{raw_path}' is blocked."
 
+    if os.name != "nt" and re.match(r"^[a-zA-Z]:[/\\]", raw):
+        return None, f"Access to Windows drive path '{raw_path}' is blocked on POSIX."
+
     p = Path(raw) if raw else Path(".")
     if not p.is_absolute() and workspace:
         p = Path(workspace) / p

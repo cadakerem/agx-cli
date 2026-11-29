@@ -62,7 +62,7 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         """Verify dynamic filtering: only models with configured keys are active."""
         from unittest.mock import patch
         from agx.ui import get_active_available_models
-        with patch.dict("agx.config.KEYS", {"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "OPENROUTER_API_KEY": "o"}, clear=True):
+        with patch("agx.config.load_api_keys", return_value={"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "OPENROUTER_API_KEY": "o"}):
             active = get_active_available_models()
         active_ids = [m["id"] for m in active]
         self.assertIn("auto", active_ids)

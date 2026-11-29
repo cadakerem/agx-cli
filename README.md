@@ -146,8 +146,6 @@ agx --remote                        # Start with Telegram bridge active
 pytest -v
 ```
 
----
-
 ## 🤝 Contributing
 Contributions, issues, and feature requests are welcome!
 

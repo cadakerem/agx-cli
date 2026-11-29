@@ -146,7 +146,7 @@ agx --remote                        # Start with Telegram bridge active
 pytest -v
 ```
 
-## 🧑‍💻 Developer & Contributions
+## 🤝 Developer & Contributions
 Developed by Kerem Barbaros Karnabat ([@cadakerem](https://github.com/cadakerem)).
 
 > **Note on Repository Structure:** The core implementation is modularized under `src/agx/`, with unit tests in `tests/`.

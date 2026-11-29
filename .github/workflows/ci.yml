@@ -29,4 +29,4 @@ jobs:
 
       - name: Run test suite
         run: |
-          PYTHONPATH=. pytest -v
+          PYTHONPATH=src pytest -v

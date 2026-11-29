@@ -93,7 +93,7 @@ mkdir -p "$BIN_DIR"
 LAUNCHER="$BIN_DIR/agx"
 cat << EOF > "$LAUNCHER"
 #!/usr/bin/env bash
-exec "$PY_BIN" "$AGX_DIR/cli.py" "\$@"
+PYTHONPATH="$AGX_DIR/src\${PYTHONPATH:+:\$PYTHONPATH}" exec "$PY_BIN" -m agx.cli "\$@"
 EOF
 chmod +x "$LAUNCHER"
 

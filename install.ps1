@@ -50,16 +50,16 @@ if (-not (Test-Path $BinDir)) {
     New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
 }
 
-$CliPy = Join-Path $AgxDir "cli.py"
+$SrcDir = Join-Path $AgxDir "src"
 
 # agx.cmd
 $AgxCmd = Join-Path $BinDir "agx.cmd"
-$CmdContent = "@echo off`r`n`"$PyExe`" `"$CliPy`" %*"
+$CmdContent = "@echo off`r`nset `"PYTHONPATH=$SrcDir;%PYTHONPATH%`"`r`n`"$PyExe`" -m agx.cli %*"
 [System.IO.File]::WriteAllText($AgxCmd, $CmdContent, [System.Text.Encoding]::ASCII)
 
 # agx.ps1
 $AgxPs1 = Join-Path $BinDir "agx.ps1"
-$Ps1Content = "& `"$PyExe`" `"$CliPy`" `$args"
+$Ps1Content = "`$env:PYTHONPATH = `"$SrcDir;`$env:PYTHONPATH`"; & `"$PyExe`" -m agx.cli `$args"
 [System.IO.File]::WriteAllText($AgxPs1, $Ps1Content, [System.Text.Encoding]::UTF8)
 
 Write-Host "✔ Registered executable commands:" -ForegroundColor Green

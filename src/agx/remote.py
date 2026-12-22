@@ -439,8 +439,20 @@ class TelegramRemoteBridge:
                 if not self.stop_requested.is_set():
                     time.sleep(1)
 
+    def _cancel_pending_approvals(self):
+        """Rejects and wakes all threads blocked in request_approval()."""
+        for _req_id, item in list(self._pending_approvals.items()):
+            try:
+                item["approved"] = False
+                ev = item.get("event")
+                if ev is not None:
+                    ev.set()
+            except Exception:
+                pass
+
     def stop(self):
         self.stop_requested.set()
+        self._cancel_pending_approvals()
         try:
             self._task_queue.put_nowait(None)
         except Exception:
@@ -503,7 +515,14 @@ class TelegramRemoteBridge:
         raw_cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
 
-        if raw_cmd in ["/stop", "/detach", "/exit"]:
+        if raw_cmd in ["/cancel", "/abort"]:
+            self.agent.is_interrupted = True
+            self._cancel_pending_approvals()
+            self.client.send_message(chat_id, "🛑 Active turn and pending approvals cancelled.")
+
+        elif raw_cmd in ["/stop", "/detach", "/exit"]:
+            self.agent.is_interrupted = True
+            self._cancel_pending_approvals()
             self.client.send_message(chat_id, "🛑 Stopping remote bridge and returning to local terminal...")
             self.stop_requested.set()
 

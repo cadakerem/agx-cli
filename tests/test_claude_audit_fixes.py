@@ -207,8 +207,8 @@ class TestClaudeAuditFixes(unittest.TestCase):
 
     # P1.7, P1.8, P1.12, P1.13: Router extra_content, max_tokens, mid-stream abort, key whitelist
     def test_p1_router_fixes(self):
-        self.assertLessEqual(_compute_max_tokens("groq", 3500), 4000)
-        self.assertGreaterEqual(_compute_max_tokens("groq", 7200), 512)
+        self.assertLessEqual(_compute_max_tokens("groq", 3500), 4096)
+        self.assertLessEqual(7600 + _compute_max_tokens("groq", 7600), 8000)
         self.assertEqual(_compute_max_tokens("gemini", 3500), 8192)
 
         router = LLMRouter(current_model="auto")
@@ -339,6 +339,172 @@ class TestClaudeAuditFixes(unittest.TestCase):
             tracker.record_usage("groq", 123)
             data = json.loads((self.tmp_path / "usage.json").read_text(encoding="utf-8"))
             self.assertEqual(data["providers"]["groq"]["tokens"], 123)
+
+    # Round-2 blockers & regressions (Issue #5)
+    def test_round2_strict_shell_and_flag_allowlist(self):
+        ws = str(self.tmp_path)
+        must_require_approval = [
+            "ls & touch x",
+            "git status & rm a.txt",
+            "Get-ChildItem (Remove-Item a.txt)",
+            "ls $(whoami)",
+            "ls ${HOME}",
+            "pytest",
+            "python -m unittest",
+            "npm test",
+            "pnpm test",
+            "rg --hostname-bin=sh .",
+            "git diff --output=pwn",
+            "git log --output=pwn",
+            "git branch -f x",
+            "git branch --delete=x",
+            "git branch newbr",
+            "cat /etc/passwd",
+            "cat ~/.agx/key*",
+            "cat .e*",
+            'cat ".env"',
+            "grep -r API_KEY .",
+        ]
+        for cmd in must_require_approval:
+            crit, risk, _ = is_critical_action("run_command", {"command": cmd}, workspace=ws)
+            self.assertTrue(crit, f"Command must require approval: {cmd}")
+            self.assertIn(risk, ("HIGH", "CRITICAL"))
+
+        # Truly safe read-only commands pass
+        for safe_cmd in ["git status -sb", "git diff --stat", "git log -n 5 --oneline", "git branch --list", "pwd", "ls -la"]:
+            crit, risk, _ = is_critical_action("run_command", {"command": safe_cmd}, workspace=ws)
+            self.assertFalse(crit, f"Safe command falsely flagged: {safe_cmd}")
+            self.assertEqual(risk, "LOW")
+
+    def test_round2_search_files_excludes_secrets(self):
+        ws = self.tmp_path / "proj"
+        ws.mkdir()
+        (ws / ".env").write_text("SECRET_TOKEN=supersecret123\n", encoding="utf-8")
+        (ws / "keys.json").write_text('{"KEY":"topsecret456"}\n', encoding="utf-8")
+        (ws / "app.py").write_text("SECRET_TOKEN = 'public_ref'\n", encoding="utf-8")
+
+        with patch("agx.tools.shutil.which", return_value=None):
+            res = tool_search_files("SECRET", path=str(ws))
+            self.assertIn("app.py", res)
+            self.assertNotIn("supersecret123", res)
+            self.assertNotIn("topsecret456", res)
+
+        fake_rg = MagicMock(returncode=1, stdout="", stderr="")
+        with patch("agx.tools.shutil.which", return_value="rg"), \
+             patch("agx.tools.subprocess.run", return_value=fake_rg) as mock_run:
+            tool_search_files("SECRET", path=str(ws))
+            cmd = mock_run.call_args[0][0]
+            self.assertIn("!.env*", cmd)
+            self.assertIn("!keys.json", cmd)
+
+    def test_round2_subagent_tool_policy_blocks_secrets_and_outside(self):
+        ws = self.tmp_path / "ws"
+        ws.mkdir()
+        (ws / ".env").write_text("API_KEY=leakme\n", encoding="utf-8")
+        outside = self.tmp_path / "outside.txt"
+        outside.write_text("OUTSIDE_SECRET\n", encoding="utf-8")
+
+        mock_router = MagicMock()
+        mock_router.current_model = "openai/gpt-oss-120b"
+        mock_router.get_provider_for_model.return_value = "groq"
+        mock_router.stream_completion.side_effect = [
+            ("", "", [
+                {"id": "c1", "name": "read_file", "arguments": {"path": ".env"}},
+                {"id": "c2", "name": "read_file", "arguments": {"path": str(outside)}},
+            ], "qwen/qwen3.8-27b"),
+            ("Blocked", "", [], "qwen/qwen3.8-27b"),
+        ]
+        run_subagent("read secrets", router=mock_router, workspace=str(ws), max_iterations=2)
+        second_msgs = mock_router.stream_completion.call_args_list[1][1]["messages"]
+        tool_contents = " ".join(m["content"] for m in second_msgs if m.get("role") == "tool")
+        self.assertNotIn("leakme", tool_contents)
+        self.assertNotIn("OUTSIDE_SECRET", tool_contents)
+        self.assertIn("Error:", tool_contents)
+
+    def test_round2_edit_file_crlf_multiline(self):
+        crlf = self.tmp_path / "win.py"
+        crlf.write_bytes(b"def f():\r\n    return 1\r\n")
+        res = tool_edit_file(str(crlf), "def f():\n    return 1", "def f():\n    return 2")
+        self.assertIn("Success", res)
+        self.assertEqual(crlf.read_bytes(), b"def f():\r\n    return 2\r\n")
+
+    def test_round2_telegram_cancel_abort_stop_release_approvals(self):
+        agent_mock = MagicMock()
+        agent_mock.is_busy = True
+        agent_mock.is_interrupted = False
+        bridge = TelegramRemoteBridge(agent_mock, "tok", [12345])
+        bridge.client.send_message = MagicMock()
+
+        for cmd in ["/cancel", "/abort", "/stop"]:
+            ev = threading.Event()
+            item = {"event": ev, "approved": True, "text": "pending"}
+            bridge._pending_approvals["r1"] = item
+            bridge.stop_requested.clear()
+            agent_mock.is_interrupted = False
+
+            bridge._handle_command(12345, cmd)
+            self.assertTrue(ev.is_set(), f"{cmd} must wake pending approval")
+            self.assertFalse(item["approved"], f"{cmd} must reject pending approval")
+            self.assertTrue(agent_mock.is_interrupted)
+            sent = bridge.client.send_message.call_args[0][1]
+            self.assertNotIn("Unknown remote command", sent)
+
+    def test_round2_ollama_isolation_in_compact_and_subagent(self):
+        agent = Agent(workspace=str(self.tmp_path))
+        agent.router.set_model("ollama/qwen2.5-coder:7b")
+        agent.messages.append({"role": "user", "content": "hello world"})
+        agent.messages.append({"role": "assistant", "content": "hi there"})
+
+        used_models = []
+        def fake_stream(**kwargs):
+            used_models.append(kwargs.get("model_override"))
+            return ("summary", "", [], kwargs.get("model_override"))
+
+        agent.router.stream_completion = fake_stream
+        agent.compact()
+        self.assertEqual(used_models, ["ollama/qwen2.5-coder:7b"])
+
+        sub_models = []
+        def fake_sub_stream(**kwargs):
+            sub_models.append(kwargs.get("model_override"))
+            return ("report", "", [], kwargs.get("model_override"))
+
+        agent.router.stream_completion = fake_sub_stream
+        run_subagent("audit codebase large doc", router=agent.router, workspace=str(self.tmp_path))
+        self.assertEqual(sub_models, ["ollama/qwen2.5-coder:7b"])
+
+    def test_round2_groq_tool_calls_token_budget_and_cgnat_ssrf(self):
+        router = LLMRouter(current_model="auto")
+        captured = {}
+        chunk = MagicMock()
+        chunk.choices = [MagicMock()]
+        chunk.choices[0].delta.content = "ok"
+        chunk.choices[0].delta.reasoning_content = None
+        chunk.choices[0].delta.tool_calls = None
+
+        def fake_create(**kwargs):
+            captured.update(kwargs)
+            raw = MagicMock()
+            raw.headers = {}
+            raw.parse.return_value = [chunk]
+            return raw
+
+        mock_groq = MagicMock()
+        mock_groq.chat.completions.with_raw_response.create.side_effect = fake_create
+        router.clients["groq"] = mock_groq
+
+        big_args = "x" * 16000  # ~4000 tokens in tool_calls arguments
+        router.stream_completion(
+            messages=[
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "write_file", "arguments": big_args}}]},
+                {"role": "tool", "tool_call_id": "1", "name": "write_file", "content": "ok"},
+            ],
+            model_override="openai/gpt-oss-120b",
+        )
+        self.assertLessEqual(captured["max_tokens"], 3950)
+
+        # CGNAT 100.64.0.0/10 SSRF block
+        self.assertIn("blocked", tool_fetch_url("http://100.64.0.1/internal").lower())
 
 
 if __name__ == "__main__":

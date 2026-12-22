@@ -98,11 +98,22 @@ CRITICAL_PATH_GLOBS = [
     "config.json",
 ]
 
-_SHELL_OPERATORS_RE = re.compile(r"(\||>|<|&&|\|\||;|`|\$\(|\r|\n)")
+_SHELL_OPERATORS_RE = re.compile(r"[&|><;`$(){}\r\n*?\[\]]")
 
-_SIMPLE_READONLY_CMDS = {
-    "dir", "ls", "pwd", "get-childitem", "get-location",
-    "which", "where", "whoami", "cat", "type", "head", "tail", "grep", "findstr", "pytest",
+_SAFE_LIST_FLAGS = {"-l", "-a", "-la", "-al", "-1", "--color", "/b", "/w", "-name"}
+
+_GIT_FORBIDDEN_SUBSTRINGS = (
+    "--output", "--ext-diff", "--textconv", "--git-dir",
+    "--work-tree", "--exec-path", "--upload-pack",
+)
+
+_GIT_SAFE_FLAGS = {
+    "status": {"-s", "--short", "-b", "--branch", "-sb", "-bs", "--porcelain", "-u", "--untracked-files"},
+    "diff": {"--stat", "--name-only", "--name-status", "--staged", "--cached", "--no-color", "--shortstat", "--numstat", "--"},
+    "log": {"--oneline", "--stat", "--name-only", "--name-status", "--no-color", "--graph", "--decorate", "--all", "-n"},
+    "show": {"--stat", "--name-only", "--name-status", "--no-color", "--oneline", "--"},
+    "rev-parse": {"--short", "--abbrev-ref", "--is-inside-work-tree", "--show-toplevel"},
+    "branch": {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current", "--no-color"},
 }
 
 
@@ -111,48 +122,132 @@ def _matches_secret_glob(name_or_path: str) -> bool:
     return any(fnmatch.fnmatch(name, pat.lower()) for pat in SECRET_READ_GLOBS)
 
 
-def _is_safe_readonly_command(cmd: str) -> bool:
-    """Allow-list check for known read-only inspection and test commands without shell operators."""
+def _is_within_workspace(raw_path: str, workspace: str) -> bool:
+    p, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
+    if unsafe_reason or p is None:
+        return False
+    try:
+        p_resolved = p.resolve()
+        ws_resolved = Path(workspace).resolve()
+        p_resolved.relative_to(ws_resolved)
+        return not _matches_secret_glob(p_resolved.name)
+    except Exception:
+        return False
+
+
+def _is_safe_readonly_command(cmd: str, workspace: str = ".") -> bool:
+    """Strict command + flag allow-list for read-only inspection commands without shell metacharacters."""
     if not cmd or _SHELL_OPERATORS_RE.search(cmd):
         return False
     try:
         tokens = shlex.split(cmd, posix=(os.name != "nt"))
     except ValueError:
-        tokens = cmd.split()
+        return False
     if not tokens:
         return False
-    if any(_matches_secret_glob(tok) for tok in tokens):
+
+    clean_tokens = [t.strip('"').strip("'") if os.name == "nt" else t for t in tokens]
+    if any(_matches_secret_glob(tok) for tok in clean_tokens):
         return False
 
-    base = Path(tokens[0]).name.lower()
+    base = Path(clean_tokens[0]).name.lower()
     if base.endswith(".exe"):
         base = base[:-4]
+    args = clean_tokens[1:]
+
+    if base in {"pwd", "get-location", "whoami"}:
+        return len(args) == 0
+
+    if base in {"dir", "ls", "get-childitem"}:
+        for tok in args:
+            tl = tok.lower()
+            if tok.startswith("-") or (base == "dir" and tok.startswith("/")):
+                if tl not in _SAFE_LIST_FLAGS:
+                    return False
+            else:
+                if not _is_within_workspace(tok, workspace):
+                    return False
+        return True
 
     if base == "git":
-        if len(tokens) < 2:
+        if not args:
             return False
-        sub = tokens[1].lower()
-        if sub in {"status", "diff", "log", "show", "rev-parse"}:
-            return True
-        if sub == "branch":
-            return not any(t in {"-d", "-D", "-m", "-M", "--delete", "--move"} for t in tokens[2:])
-        return False
+        sub = args[0].lower()
+        if sub not in _GIT_SAFE_FLAGS:
+            return False
+        sub_args = args[1:]
+        allowed_flags = _GIT_SAFE_FLAGS[sub]
+        after_double_dash = False
+        expect_int = False
+        for tok in sub_args:
+            if expect_int:
+                if not tok.isdigit():
+                    return False
+                expect_int = False
+                continue
+            tl = tok.lower()
+            if any(tl == bad or tl.startswith(bad + "=") for bad in _GIT_FORBIDDEN_SUBSTRINGS) or tok == "-c":
+                return False
+            if sub == "branch":
+                if tok not in allowed_flags:
+                    return False
+                continue
+            if not after_double_dash and tok == "--":
+                after_double_dash = True
+                continue
+            if not after_double_dash and tok.startswith("-"):
+                if tok in allowed_flags:
+                    if sub == "log" and tok == "-n":
+                        expect_int = True
+                    continue
+                if sub == "log" and re.fullmatch(r"-n?\d+", tok):
+                    continue
+                if sub == "diff" and re.fullmatch(r"-U\d+", tok):
+                    continue
+                return False
+        return not expect_int
 
-    if base in {"python", "python3"}:
-        return len(tokens) >= 3 and tokens[1] == "-m" and tokens[2] in {"pytest", "unittest"}
+    return False
 
-    if base == "npm":
-        if len(tokens) >= 2 and tokens[1] == "test":
-            return True
-        return len(tokens) >= 3 and tokens[1] == "run" and tokens[2] == "test"
 
-    if base == "pnpm":
-        return len(tokens) >= 2 and tokens[1] == "test"
+ROLE_ALLOWED_TOOLS: Dict[str, Optional[set]] = {
+    "main": None,
+    "subagent": {"read_file", "list_dir", "search_files", "search_web", "fetch_url"},
+    "planner": {"read_file", "list_dir", "search_files", "git_diff", "search_web", "fetch_url", "update_steps"},
+    "executor": None,
+}
 
-    if base == "rg":
-        return not any(t.startswith("--pre") for t in tokens[1:])
 
-    return base in _SIMPLE_READONLY_CMDS
+class ToolPolicy:
+    """Unified runtime tool authorization gate shared across main agent, sub-agents, planner, and executor."""
+
+    def __init__(self, role: str = "main", workspace: str = ".", approval_mode: str = "smart"):
+        self.role = (role or "main").lower().strip()
+        self.workspace = workspace
+        self.approval_mode = (approval_mode or "smart").lower().strip()
+
+    def check(self, name: str, args: Dict[str, Any]) -> Tuple[str, str, str]:
+        """Returns (decision, risk_level, reason) where decision is 'allow' | 'approve' | 'deny'."""
+        if not isinstance(args, dict):
+            args = {}
+        allowed = ROLE_ALLOWED_TOOLS.get(self.role)
+        if allowed is not None and name not in allowed:
+            return ("deny", "HIGH", f"Tool '{name}' is strictly disallowed for role '{self.role}'.")
+
+        if self.role == "subagent":
+            if name in ("read_file", "list_dir", "search_files"):
+                req, risk, reason = is_critical_action(name, args, workspace=self.workspace)
+                if req:
+                    return ("deny", risk, reason)
+            return ("allow", "LOW", "")
+
+        if self.role == "planner" and name == "fetch_url":
+            if self.approval_mode in ("auto", "yolo", "accept-all", "all"):
+                return ("allow", "LOW", "")
+            return ("approve", "HIGH", "Planner web fetch requires approval.")
+
+        req, risk, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
+        return ("approve", risk, reason) if req else ("allow", "LOW", "")
 
 
 def _check_file_modification_safety(
@@ -246,7 +341,7 @@ def is_critical_action(
         for pattern, reason in COMPILED_DESTRUCTIVE_COMMANDS:
             if pattern.search(cmd):
                 return True, "CRITICAL", reason
-        if not _is_safe_readonly_command(cmd):
+        if not _is_safe_readonly_command(cmd, workspace=workspace):
             return True, "HIGH", f"Shell command requires approval: {cmd[:80]}"
 
     elif name in ("read_file", "list_dir", "search_files"):

@@ -97,7 +97,10 @@ class RouterError(Exception):
 def _compute_max_tokens(provider: str, est_input_tokens: int) -> int:
     """Computes safe max_tokens respecting provider TPM limits."""
     if provider == "groq":
-        return max(512, min(2048, 7500 - est_input_tokens))
+        remaining = 7950 - est_input_tokens
+        if remaining > 64:
+            return min(4096, remaining)
+        return max(16, remaining)
     return 8192
 
 
@@ -335,7 +338,13 @@ class LLMRouter:
                         cm["tool_calls"] = sanitized_tcs
                     clean_messages.append(cm)
 
-                est_input_chars = sum(len(str(m.get("content", "") or "")) for m in clean_messages)
+                est_input_chars = 0
+                for m in clean_messages:
+                    est_input_chars += len(str(m.get("content", "") or ""))
+                    for tc in m.get("tool_calls", []) or []:
+                        fn = tc.get("function", {}) if isinstance(tc, dict) else {}
+                        est_input_chars += len(str(fn.get("name", "") or ""))
+                        est_input_chars += len(str(fn.get("arguments", "") or ""))
                 est_input_tokens = (est_input_chars // 4) + tools_tokens
 
                 kwargs = {

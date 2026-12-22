@@ -1,11 +1,17 @@
 import os
 import re
+import fnmatch
 import subprocess
 import platform
 import shutil
 import urllib.parse
 from pathlib import Path
 from typing import Optional, Callable, Any, List, Dict
+
+_SEARCH_SECRET_GLOBS = (
+    ".env*", "*.key", "*.pem", "*.p12", "*.crt", "*.secret",
+    "credentials.json", "keys.json", "telegram.json", "id_rsa*", "id_ed25519*",
+)
 
 def normalize_path_and_check_unsafe(raw_path: str, workspace: Optional[str] = None) -> tuple:
     """Normalizes file:/// URIs, detects Windows UNC/device/NT paths, and resolves relative to workspace."""
@@ -95,11 +101,18 @@ def tool_edit_file(path: str, target: str, replacement: str, workspace: Optional
     try:
         with open(p, "r", encoding="utf-8", newline="") as f:
             content = f.read()
-        if target not in content:
+        matched_target = target
+        matched_repl = replacement
+        if target not in content and "\r\n" in content:
+            target_crlf = target.replace("\r\n", "\n").replace("\n", "\r\n")
+            if target_crlf in content:
+                matched_target = target_crlf
+                matched_repl = replacement.replace("\r\n", "\n").replace("\n", "\r\n")
+        if matched_target not in content:
             return f"Error: Exact target text not found in '{path}'. Please verify whitespace and line breaks."
         
-        count = content.count(target)
-        new_content = content.replace(target, replacement, 1)
+        count = content.count(matched_target)
+        new_content = content.replace(matched_target, matched_repl, 1)
         with open(p, "w", encoding="utf-8", newline="") as f:
             f.write(new_content)
         return f"Success: Replaced 1 occurrence of target in '{path}' (remaining matches: {count - 1})."
@@ -337,6 +350,20 @@ def tool_search_web(query: str, max_results: int = 5) -> str:
         out.append(f"{i}. [{it['title']}]({it['url']}){snippet_text}")
     return "\n\n".join(out)
 
+def _is_blocked_ip(ip_obj: Any) -> bool:
+    import ipaddress
+    cgnat = ipaddress.ip_network("100.64.0.0/10")
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_reserved
+        or ip_obj.is_multicast
+        or ip_obj.is_unspecified
+        or (ip_obj.version == 4 and ip_obj in cgnat)
+    )
+
+
 def _validate_url_ssrf(url: str) -> Optional[str]:
     """Validates URL scheme and checks hostname/resolved IPs against private/local ranges. Returns error string or None."""
     import ipaddress
@@ -355,7 +382,7 @@ def _validate_url_ssrf(url: str) -> Optional[str]:
             return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
         try:
             ip_obj = ipaddress.ip_address(hostname)
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast or ip_obj.is_unspecified:
+            if _is_blocked_ip(ip_obj):
                 return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
         except ValueError:
             try:
@@ -363,7 +390,7 @@ def _validate_url_ssrf(url: str) -> Optional[str]:
                 for info in addr_infos:
                     ip_str = info[4][0].split("%")[0]
                     ip_obj = ipaddress.ip_address(ip_str)
-                    if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast or ip_obj.is_unspecified:
+                    if _is_blocked_ip(ip_obj):
                         return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
             except socket.gaierror:
                 pass
@@ -477,12 +504,16 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
                 "--max-count", str(max_matches),
                 "--max-filesize", "1500K",
                 "--glob", "!{.git,node_modules,__pycache__,.venv,venv,.agx,.gemini,dist,build}/*",
+            ]
+            for g in _SEARCH_SECRET_GLOBS:
+                cmd.extend(["--glob", f"!{g}", "--glob", f"!**/{g}"])
+            cmd.extend([
                 "-i",
                 "-e",
                 pattern,
                 "--",
                 str(p)
-            ]
+            ])
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
             if res.returncode in [0, 1] and res.stdout.strip():
                 lines = res.stdout.strip().splitlines()[:max_matches]
@@ -506,6 +537,8 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
 
     for f in target_files:
         if not f.is_file():
+            continue
+        if any(fnmatch.fnmatch(f.name.lower(), g.lower()) for g in _SEARCH_SECRET_GLOBS):
             continue
         rel_parts = f.relative_to(p).parts if p.is_dir() else (f.name,)
         if any(part in ignored_dirs for part in rel_parts):

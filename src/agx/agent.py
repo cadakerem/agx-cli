@@ -704,15 +704,19 @@ Active Workspace: {self.workspace}
             on_progress("Synthesizing technical context summary...")
 
         digest_tokens = len(conversation_digest) // 4
-        from agx.config import load_api_keys
-        keys = load_api_keys(workspace=self.workspace)
-        large_ctx_models = [
-            m for m, key_name in [
-                ("gemini/gemini-3.8-flash", "GEMINI_API_KEY"),
-                ("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "OPENROUTER_API_KEY"),
-            ] if keys.get(key_name)
-        ]
-        summary_candidates = (large_ctx_models + ["qwen/qwen3.8-27b"]) if digest_tokens > 4500 else (["qwen/qwen3.8-27b"] + large_ctx_models)
+        current_pin = getattr(self.router, "current_model", "") or ""
+        if current_pin and self.router.get_provider_for_model(current_pin) == "ollama":
+            summary_candidates = [current_pin]
+        else:
+            from agx.config import load_api_keys
+            keys = load_api_keys(workspace=self.workspace)
+            large_ctx_models = [
+                m for m, key_name in [
+                    ("gemini/gemini-3.8-flash", "GEMINI_API_KEY"),
+                    ("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "OPENROUTER_API_KEY"),
+                ] if keys.get(key_name)
+            ]
+            summary_candidates = (large_ctx_models + ["qwen/qwen3.8-27b"]) if digest_tokens > 4500 else (["qwen/qwen3.8-27b"] + large_ctx_models)
 
         summary_content = ""
         for cand_model in summary_candidates:

@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from typing import Optional, Callable, Dict, Any, List
 from agx.tools import tool_read_file, tool_list_dir, tool_run_command, tool_search_web, tool_fetch_url, tool_search_files, SUBAGENT_SCHEMAS
+from agx.safety import ToolPolicy
 
 logger = logging.getLogger("agx_subagent")
 
@@ -44,30 +45,43 @@ def run_subagent(
         {"role": "user", "content": task}
     ]
 
+    policy = ToolPolicy(role="subagent", workspace=workspace)
     iteration = 0
     final_report = ""
     last_used_model = "qwen/qwen3.8-27b"
     subagent_model = "qwen/qwen3.8-27b"
     t0 = time.time()
 
+    # Respect offline/local pin: never route sub-agent calls to cloud when parent router is pinned to Ollama
+    current_pin = getattr(router, "current_model", "") or ""
+    is_local_ollama = False
+    if current_pin and hasattr(router, "get_provider_for_model"):
+        try:
+            is_local_ollama = router.get_provider_for_model(current_pin) == "ollama"
+        except Exception:
+            is_local_ollama = False
+
     while iteration < max_iterations:
         iteration += 1
         if on_progress:
             on_progress(f"Sub-Agent [{role}] thinking (Step {iteration}/{max_iterations})...")
 
-        # Optimal subagent model selection:
-        # Long context / file inspection -> Gemini Flash (1M Context)
-        # Fast web search / regex -> Qwen 27B / Groq 120B (300+ tok/s)
-        from agx.config import load_api_keys
-        keys = load_api_keys()
-        subagent_model = "qwen/qwen3.8-27b"
-        task_lower = task.lower()
-        if (len(task) > 1000 or any(k in task_lower for k in ["read", "audit", "search_files", "large", "dosya", "codebase", "doc", "tüm"])) and keys.get("GEMINI_API_KEY"):
-            subagent_model = "gemini/gemini-3.8-flash"
-        elif keys.get("GROQ_API_KEY"):
+        if is_local_ollama:
+            subagent_model = current_pin
+        else:
+            # Optimal subagent model selection:
+            # Long context / file inspection -> Gemini Flash (1M Context)
+            # Fast web search / regex -> Qwen 27B / Groq 120B (300+ tok/s)
+            from agx.config import load_api_keys
+            keys = load_api_keys()
             subagent_model = "qwen/qwen3.8-27b"
-        elif keys.get("OPENROUTER_API_KEY"):
-            subagent_model = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+            task_lower = task.lower()
+            if (len(task) > 1000 or any(k in task_lower for k in ["read", "audit", "search_files", "large", "dosya", "codebase", "doc", "tüm"])) and keys.get("GEMINI_API_KEY"):
+                subagent_model = "gemini/gemini-3.8-flash"
+            elif keys.get("GROQ_API_KEY"):
+                subagent_model = "qwen/qwen3.8-27b"
+            elif keys.get("OPENROUTER_API_KEY"):
+                subagent_model = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
 
         try:
             content, reasoning, tool_calls, used_model = router.stream_completion(
@@ -121,7 +135,10 @@ def run_subagent(
                     except Exception:
                         use_ws = True
 
-                if name == "read_file":
+                decision, _risk, reason = policy.check(name, args)
+                if decision != "allow":
+                    res = f"Error: {reason}"
+                elif name == "read_file":
                     rf_kwargs = {
                         "path": args.get("path"),
                         "start_line": args.get("start_line"),

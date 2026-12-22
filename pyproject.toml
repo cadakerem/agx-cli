@@ -18,6 +18,12 @@ dependencies = [
     "rich>=13.0.0"
 ]
 
+[project.optional-dependencies]
+voice = [
+    "edge-tts>=6.1.0",
+    "gTTS>=2.5.0",
+]
+
 [project.scripts]
 agx = "agx.cli:main"
 

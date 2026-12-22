@@ -38,16 +38,25 @@ class TestSafetyClassification(unittest.TestCase):
             "git status -sb",
             "git diff HEAD~1",
             "git log -n 5 --oneline",
-            "pytest tests/",
-            "npm run test",
-            "python -m unittest",
             "dir",
-            "Get-ChildItem"
+            "Get-ChildItem",
+            "pwd",
         ]
         for cmd in safe_cmds:
             is_crit, risk, reason = is_critical_action("run_command", {"command": cmd})
             self.assertFalse(is_crit, f"Safe command was falsely flagged: {cmd}")
             self.assertEqual(risk, "LOW")
+
+        # Test runners can execute arbitrary repo code (e.g. conftest.py) and must require approval
+        approval_cmds = [
+            "pytest tests/",
+            "npm run test",
+            "python -m unittest",
+        ]
+        for cmd in approval_cmds:
+            is_crit, risk, reason = is_critical_action("run_command", {"command": cmd})
+            self.assertTrue(is_crit, f"Executable test runner should require approval: {cmd}")
+            self.assertEqual(risk, "HIGH")
 
     def test_critical_file_overwrite(self):
         # Sensitive file like .env

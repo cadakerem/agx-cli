@@ -89,6 +89,8 @@ SLASH_COMMAND_DEFS = {
     "/usage": "View live Groq & Nvidia API quota and limits",
     "/model": "Switch or inspect active model (/model <id>)",
     "/models": "List verified elite coding models table",
+    "/orchestrator": "Configure Planner & Executor models (/orchestrator [planner|executor|fallback])",
+    "/plan": "Run read-only Planner -> Approve -> Executor -> Verify workflow (/plan <task>)",
     "/thought": "View full reasoning / chain-of-thought of the latest response",
     "/thinking": "Toggle or set live thinking stream (/thinking [on|off])",
     "/test-loop": "Run test command and autonomously repair failures in a loop (/test-loop <cmd>)",
@@ -125,6 +127,8 @@ SLASH_ALIASES = {
     "/mo": "/model",
     "/mod": "/model",
     "/mods": "/models",
+    "/orch": "/orchestrator",
+    "/pl": "/plan",
     "/th": "/thought",
     "/think": "/thinking",
     "/q": "/queue",
@@ -168,11 +172,11 @@ SLASH_ALIASES = {
 AVAILABLE_MODELS = [
     {
         "num": "1",
-        "id": "auto",
-        "name": "auto (Smart Dynamic Intent Router)",
-        "provider": "HYBRID",
-        "params": "550B & 120B",
-        "desc": "Smart Router: Nvidia 550B for coding/tools, Groq 120B for fast chat"
+        "id": "orchestrator",
+        "name": "orchestrator (Planner + Executor)",
+        "provider": "ORCHESTRATOR",
+        "params": "Dual Role",
+        "desc": "Dual-model workflow: Planner explores & plans (read-only), Executor codes & verifies"
     },
     {
         "num": "2",
@@ -261,7 +265,7 @@ def get_active_available_models() -> List[Dict[str, Any]]:
     for m in AVAILABLE_MODELS:
         p = m.get("provider", "").upper()
         is_active = False
-        if p == "HYBRID":
+        if p in ("ORCHESTRATOR", "HYBRID"):
             is_active = True
         elif p == "GROQ" and keys.get("GROQ_API_KEY"):
             is_active = True
@@ -411,14 +415,53 @@ def print_agx_customizations(agent):
     table.add_column("Location / Source", style="white", width=42)
     table.add_column("Description", style="dim")
 
-    mode_str = "auto (Smart Router)" if agent.router.current_model == "auto" else f"manual ({agent.router.current_model})"
+    mode_str = "orchestrator (Planner + Executor)" if agent.router.current_model in ("orchestrator", "auto") else f"manual ({agent.router.current_model})"
     table.add_row("Active Model", mode_str, f"{agent.get_model_display_name()} • {agent.get_quota_display()}")
     table.add_row("System Rules", "Obsidian AI-Brain/Rules.md", "Dynamic symlinks to system rules")
     table.add_row("Agent Skills", f"{len(skills)} Loaded Skills", "Obsidian & Antigravity native skills")
     table.add_row("Central Memory", "Obsidian AI-Hafıza/agx-antigravity-asistan.md", "Architectural decisions & project roadmap")
     table.add_row("Session Logs", "~/.agx/sessions/ (JSONL)", "Full conversation history & session resume")
     console.print(table)
-    console.print("[dim]Customization Tips:[/dim] [cyan]/model[/cyan] to switch model • [cyan]/skills[/cyan] to inspect skills • [cyan]/rules[/cyan] to review system rules\n")
+    console.print("[dim]Customization Tips:[/dim] [cyan]/orchestrator[/cyan] to configure roles • [cyan]/plan <task>[/cyan] • [cyan]/model[/cyan] • [cyan]/skills[/cyan]\n")
+    console.print("[dim]Privacy: Free cloud tiers (Groq, Gemini, OpenRouter) may log prompts under provider terms; pin Ollama for 100% offline privacy.[/dim]\n")
+
+
+def print_plan_panel(plan: Any):
+    """Renders an approved-pending ExecutionPlan with hash, steps, do-not-touch, and verify commands."""
+    lines: List[str] = [
+        f"[bold white]Goal:[/bold white] {rich_escape(str(plan.goal))}",
+        f"[bold white]Summary:[/bold white] {rich_escape(str(plan.summary))}",
+        f"[bold white]Plan Hash:[/bold white] [cyan]{rich_escape(str(plan.plan_hash))}[/cyan]",
+        "",
+        "[bold yellow]Steps:[/bold yellow]",
+    ]
+    for s in plan.steps:
+        files_str = f" [dim]({rich_escape(', '.join(s.files))})[/dim]" if s.files else ""
+        lines.append(f"  {s.id}. [bold]{rich_escape(s.title)}[/bold]{files_str}")
+        if s.acceptance:
+            lines.append(f"     [dim]Acceptance: {rich_escape(s.acceptance)}[/dim]")
+
+    if plan.do_not_touch:
+        lines.append("")
+        lines.append("[bold red]Do Not Touch:[/bold red]")
+        for d in plan.do_not_touch:
+            lines.append(f"  - {rich_escape(str(d))}")
+
+    lines.append("")
+    if plan.verify_commands:
+        lines.append("[bold green]Verify Commands (executed after approval):[/bold green]")
+        for c in plan.verify_commands:
+            lines.append(f"  $ {rich_escape(str(c))}")
+    else:
+        lines.append("[dim yellow]Verify Commands: none (result will be marked UNVERIFIED)[/dim yellow]")
+
+    console.print(Panel(
+        "\n".join(lines),
+        title="[bold cyan]📋 Orchestrator Execution Plan[/bold cyan]",
+        border_style="cyan",
+        box=ROUNDED,
+    ))
+    console.print()
 
 def print_banner(active_model: str, workspace: str):
     skills = load_skills()

@@ -152,11 +152,14 @@ class TestPhase2ParityAndHardening(unittest.TestCase):
         self.assertEqual(agent.router.current_model, "gemini/gemini-3.8-flash")
         self.assertEqual(agent.router.current_effort, "xhigh")
 
-    def test_router_effort_does_not_leak_and_tool_schemas_counted(self):
-        router = LLMRouter(current_model="auto")
+    def test_router_effort_does_not_leak_across_role_switches(self):
+        router = LLMRouter(
+            current_model="orchestrator",
+            planner_model="gemini/gemini-3.8-flash-high",
+            executor_model="openai/gpt-oss-120b",
+        )
         router.clients["gemini"] = MagicMock()
         router.clients["groq"] = MagicMock()
-        router.clients["openrouter"] = MagicMock()
 
         def _mock_ok(text):
             ch = MagicMock()
@@ -169,23 +172,20 @@ class TestPhase2ParityAndHardening(unittest.TestCase):
             raw.parse.return_value = [ch]
             return raw
 
-        router.clients["gemini"].chat.completions.with_raw_response.create.return_value = _mock_ok("Arch")
-        router.clients["groq"].chat.completions.with_raw_response.create.return_value = _mock_ok("Hi")
-        router.clients["openrouter"].chat.completions.with_raw_response.create.return_value = _mock_ok("Large")
+        router.clients["gemini"].chat.completions.with_raw_response.create.return_value = _mock_ok("Plan")
+        router.clients["groq"].chat.completions.with_raw_response.create.return_value = _mock_ok("Exec")
 
-        with patch("agx.config.load_api_keys", return_value={"GEMINI_API_KEY": "k1", "GROQ_API_KEY": "k2", "OPENROUTER_API_KEY": "k3"}):
-            # Turn 1: deep reasoning -> sets high effort on Gemini
-            router.stream_completion(messages=[{"role": "user", "content": "derin mimari tasarla"}])
-            self.assertEqual(router.current_effort, "high")
+        # Turn 1: explicit planner model with -high
+        _, _, _, used1 = router.stream_completion(
+            messages=[{"role": "user", "content": "plan"}],
+            model_override=router.planner_model,
+        )
+        self.assertEqual(used1, "gemini/gemini-3.8-flash-high")
 
-            # Turn 2: simple chat -> Groq, effort must reset so it doesn't leak
-            router.stream_completion(messages=[{"role": "user", "content": "merhaba"}])
-            self.assertIsNone(router.current_effort)
-
-            # Turn 3: ~5800 token message + TOOL_SCHEMAS (~1800 tokens) > 7000 -> must route away from 8k TPM Groq
-            msgs = [{"role": "user", "content": "x" * 23200}]
-            _, _, _, used = router.stream_completion(messages=msgs, tools=TOOL_SCHEMAS)
-            self.assertEqual(used, "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        # Turn 2: orchestrator executor (Groq) -> effort must be None (no leak)
+        _, _, _, used2 = router.stream_completion(messages=[{"role": "user", "content": "execute"}])
+        self.assertEqual(used2, "openai/gpt-oss-120b")
+        self.assertIsNone(router.current_effort)
 
     def test_system_prompt_query_isolation_and_remote_dynamic_usage(self):
         agent = Agent(workspace=self.test_dir)

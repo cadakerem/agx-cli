@@ -238,10 +238,14 @@ class Agent:
 
     def get_model_display_name(self) -> str:
         model_id = self.router.current_model
+        if hasattr(self.router, "is_orchestrator_mode") and self.router.is_orchestrator_mode():
+            p_label = self.format_model_label(self.router.planner_model, is_auto=True)
+            e_label = self.format_model_label(self.router.executor_model, is_auto=True)
+            return f"orchestrator (P: {p_label} | E: {e_label})"
         if model_id == "auto":
             active_id = getattr(self, "last_resolved_model", None) or "openai/gpt-oss-120b"
             resolved_label = self.format_model_label(active_id, is_auto=True)
-            return f"auto ({resolved_label})"
+            return f"orchestrator ({resolved_label})"
         active_id = getattr(self, "last_resolved_model", None)
         if active_id and active_id != model_id:
             orig = self.format_model_label(model_id, is_auto=False)
@@ -263,7 +267,7 @@ class Agent:
         or_used = TRACKER.data.get("providers", {}).get("openrouter", {}).get("requests", 0)
         rem_openrouter = max(0, 200 - or_used)
 
-        if model_id == "auto":
+        if model_id in ("orchestrator", "auto"):
             return f"{rem_groq} groq · {rem_gemini} gemini"
 
         active_id = getattr(self, "last_resolved_model", None) or model_id

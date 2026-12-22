@@ -4,7 +4,15 @@ import re
 import time
 from typing import List, Dict, Any, Callable, Optional, Tuple
 from openai import OpenAI
-from agx.config import PROVIDERS, LOG_FILE, VERIFIED_CODING_MODELS, DEFAULT_MODEL
+from agx.config import (
+    PROVIDERS,
+    LOG_FILE,
+    VERIFIED_CODING_MODELS,
+    DEFAULT_MODEL,
+    normalize_model_mode,
+    load_orchestrator_config,
+    save_orchestrator_config,
+)
 from agx.usage import TRACKER
 from agx.ui import sanitize_surrogates
 
@@ -14,93 +22,18 @@ file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
 file_handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s"))
 logger.addHandler(file_handler)
 
-# 1. Deep Reasoning & System Architecture Patterns
-DEEP_REASONING_PATTERNS = [
-    r'\b(derin mimari|sistem mimarisi|sistem tasarımı|architecture design)\b',
-    r'\b(algoritma tasarla|complex algorithm|karmaşık algoritma)\b',
-    r'\b(high effort|deep reasoning|chain-of-thought|deep logic)\b',
-    r'\b(deadlock|race condition|concurrency bug|bellek sızıntısı|memory leak)\b',
-    r'\b(kapsamlı plan|master plan|detaylı yol haritası)\b',
-]
-
-# 2. Large Context & Codebase Exploration Patterns (Gemini 1M Context)
-LARGE_CONTEXT_PATTERNS = [
-    r'@[\w\-_./\\]+',  # file context mentions (@file.py)
-    r'\b(tüm dosyaları|tüm projeyi|bütün codebase|tüm kod tabanı)\b',
-    r'\b(dosyaları oku|read_file|search_files|dosya içeriği|dosyaları incele)\b',
-    r'\b(dokümantasyon hazırla|full documentation|kod tabanı analizi)\b',
-    r'\b(diff incele|büyük değişiklik|çoklu dosya|multi-file)\b',
-]
-
-# 3. Direct Code Synthesis & Refactoring Patterns (Groq 120B LPU)
-CODE_SYNTHESIS_PATTERNS = [
-    r'```',
-    r'\b(def\s+\w+\(|class\s+\w+[\(:]|from\s+\w+\s+import|import\s+\w+)',
-    r'\b(kod yaz|kodunu yaz|kodla|script yaz|fonksiyon yaz|class yaz)\b',
-    r'\b(refactor|refactoring|optimize et|düzelt|hata gider|bug fix)\b',
-    r'\b(stacktrace|traceback|syntaxerror|typeerror|attributeerror)\b',
-    r'\b(dosyayı düzenle|dosyaya yaz|dosyayı değiştir|dosya oluştur)\b',
-    r'\b(write_file|edit_file)\b',
-    r'\b[\w\-_]+\.(py|js|ts|tsx|jsx|rs|go|cs|cpp|c|html|css|json)\b.*?\b(yaz|oluştur|ekle|düzenle|refactor|düzelt)\b'
-]
-
-def classify_intent(prompt: str) -> Tuple[str, str]:
-    """
-    Ultra-Optimized Intent Router:
-    1. Large Context / Multi-File -> Google Gemini 3.8 Flash (1M Context, 1,500 RPD)
-    2. Deep Architecture / Logic -> Gemini 3.8 Flash (High CoT) or OpenRouter Nemotron 550B Free
-    3. Code Synthesis / Refactor -> Groq 120B LPU (300+ tok/s, 1,000 RPD)
-    4. Fast Chat & Commands      -> Groq 120B LPU (0.1s latency, 0 credits)
-    """
-    from agx.config import load_api_keys
-    keys = load_api_keys()
-    has_gemini = bool(keys.get("GEMINI_API_KEY"))
-    has_groq = bool(keys.get("GROQ_API_KEY"))
-    has_openrouter = bool(keys.get("OPENROUTER_API_KEY"))
-    has_nvidia = bool(keys.get("NVIDIA_API_KEY"))
-
-    prompt_lower = prompt.lower().strip()
-
-    # 1. Large Context (>1500 chars or file exploration triggers)
-    if len(prompt) > 1500 or any(re.search(pat, prompt_lower) for pat in LARGE_CONTEXT_PATTERNS):
-        if has_gemini:
-            return "gemini/gemini-3.8-flash", "Large Context & Code Exploration (Gemini 1M Context)"
-
-    # 2. Deep Reasoning & Architecture
-    for pat in DEEP_REASONING_PATTERNS:
-        if re.search(pat, prompt_lower):
-            if has_gemini:
-                return "gemini/gemini-3.8-flash", "Deep Reasoning & System Architecture (Gemini Flash High CoT)"
-            elif has_openrouter:
-                return "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "Deep Architecture & MoE Reasoning (Nemotron 550B Free)"
-            elif has_nvidia:
-                return "nvidia/nemotron-3-ultra-550b-a55b", "Heavy Reasoning & Architecture (Nvidia 550B NIM)"
-
-    # 3. Code Synthesis & Refactoring
-    for pat in CODE_SYNTHESIS_PATTERNS:
-        if re.search(pat, prompt_lower):
-            if has_groq:
-                return "openai/gpt-oss-120b", "Instant Code Synthesis & Refactor (Groq 120B LPU)"
-            elif has_gemini:
-                return "gemini/gemini-3.8-flash", "Code Synthesis & Direct Editing (Gemini Flash)"
-
-    # 4. Default: Fast Chat & Reasoning
-    if has_groq:
-        return "openai/gpt-oss-120b", "Fast Chat & Reasoning (Groq 120B LPU)"
-    elif has_gemini:
-        return "gemini/gemini-3.8-flash", "Fast Chat & Exploration (Gemini Flash)"
-    return "openai/gpt-oss-120b", "Default Fallback (Groq 120B)"
-
 class RouterError(Exception):
     pass
 
 def _compute_max_tokens(provider: str, est_input_tokens: int) -> int:
-    """Computes safe max_tokens respecting provider TPM limits."""
+    """Computes safe max_tokens strictly respecting provider TPM ceilings."""
     if provider == "groq":
-        remaining = 7950 - est_input_tokens
-        if remaining > 64:
-            return min(4096, remaining)
-        return max(16, remaining)
+        hard_budget = 8000 - est_input_tokens
+        if hard_budget <= 0:
+            return 1
+        soft_budget = 7950 - est_input_tokens
+        effective = soft_budget if soft_budget > 0 else hard_budget
+        return min(4096, max(1, min(hard_budget, effective)))
     return 8192
 
 
@@ -119,12 +52,70 @@ def _close_stream_if_cancelled(stream: Any, should_cancel: Optional[Callable[[],
 
 
 class LLMRouter:
-    def __init__(self, current_model: str = "auto"):
-        self.current_model = current_model
+    def __init__(
+        self,
+        current_model: str = DEFAULT_MODEL,
+        planner_model: Optional[str] = None,
+        executor_model: Optional[str] = None,
+        planner_fallbacks: Optional[List[str]] = None,
+        executor_fallbacks: Optional[List[str]] = None,
+    ):
+        self.current_model = normalize_model_mode(current_model)
         self.current_effort: Optional[str] = None
         self.pinned_effort: Optional[str] = None
+        orch_cfg = load_orchestrator_config()
+        self.planner_model: str = (planner_model or orch_cfg["planner_model"]).strip()
+        self.executor_model: str = (executor_model or orch_cfg["executor_model"]).strip()
+        self.planner_fallbacks: List[str] = list(planner_fallbacks) if planner_fallbacks is not None else list(orch_cfg["planner_fallbacks"])
+        self.executor_fallbacks: List[str] = list(executor_fallbacks) if executor_fallbacks is not None else list(orch_cfg["executor_fallbacks"])
         self.clients: Dict[str, OpenAI] = {}
         self._init_clients()
+
+    def is_orchestrator_mode(self) -> bool:
+        return self.current_model == "orchestrator"
+
+    def set_orchestrator_models(
+        self,
+        planner_model: Optional[str] = None,
+        executor_model: Optional[str] = None,
+        planner_fallbacks: Optional[List[str]] = None,
+        executor_fallbacks: Optional[List[str]] = None,
+        persist: bool = True,
+    ) -> Dict[str, Any]:
+        if planner_model is not None and planner_model.strip():
+            self.planner_model = planner_model.strip()
+        if executor_model is not None and executor_model.strip():
+            self.executor_model = executor_model.strip()
+        if planner_fallbacks is not None:
+            self.planner_fallbacks = [str(m).strip() for m in planner_fallbacks if str(m).strip()]
+        if executor_fallbacks is not None:
+            self.executor_fallbacks = [str(m).strip() for m in executor_fallbacks if str(m).strip()]
+        cfg = {
+            "planner_model": self.planner_model,
+            "executor_model": self.executor_model,
+            "planner_fallbacks": self.planner_fallbacks,
+            "executor_fallbacks": self.executor_fallbacks,
+        }
+        if persist:
+            save_orchestrator_config(cfg)
+        return cfg
+
+    def get_role_models(self, role: str) -> List[str]:
+        """Returns [primary, *explicit_fallbacks] for 'planner' or 'executor', isolating local Ollama."""
+        r = (role or "executor").lower().strip()
+        if r == "planner":
+            primary = self.planner_model
+            fbs = self.planner_fallbacks
+        else:
+            primary = self.executor_model
+            fbs = self.executor_fallbacks
+        if self.get_provider_for_model(primary) == "ollama":
+            return [primary]
+        seen = [primary]
+        for m in fbs:
+            if m and m not in seen:
+                seen.append(m)
+        return seen
 
     def _init_clients(self):
         for provider_name, cfg in PROVIDERS.items():
@@ -149,7 +140,7 @@ class LLMRouter:
                     default_headers = None
                     if provider_name == "openrouter":
                         default_headers = {
-                            "HTTP-Referer": "https://github.com/cadakerem/Sandbox",
+                            "HTTP-Referer": "https://github.com/cadakerem/agx-cli",
                             "X-Title": "AGX Coding Assistant"
                         }
                     self.clients[provider_name] = OpenAI(
@@ -183,6 +174,7 @@ class LLMRouter:
         return "groq"
 
     def set_model(self, model_id: str, effort: Optional[str] = None) -> bool:
+        model_id = normalize_model_mode(model_id)
         self.current_model = model_id
         if effort:
             self.current_effort = effort.lower().strip()
@@ -211,47 +203,31 @@ class LLMRouter:
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         model_override: Optional[str] = None,
+        fallback_models: Optional[List[str]] = None,
         should_cancel: Optional[Callable[[], bool]] = None
     ) -> Tuple[str, str, List[Dict[str, Any]], str]:
-        last_user_prompt = ""
-        for m in reversed(messages):
-            if m.get("role") == "user":
-                last_user_prompt = m.get("content", "")
-                break
-
         tools_tokens = (len(json.dumps(tools)) // 4) if tools else 0
 
         if model_override:
             primary_model = model_override
-            route_reason = f"Explicit Override ({model_override})"
+            route_reason = f"Explicit Role/Override ({model_override})"
+            if self.get_provider_for_model(primary_model) == "ollama":
+                candidate_models = [primary_model]
+            else:
+                candidate_models = [primary_model]
+                for fb in (fallback_models or []):
+                    if fb and fb not in candidate_models:
+                        candidate_models.append(fb)
             if on_route_selected:
                 on_route_selected(primary_model, route_reason)
-            # When model_override is set (e.g. Sub-Agent), only allow free Groq fallback to protect Nvidia credits
-            candidate_models = [primary_model]
-            if "openai/gpt-oss-120b" not in candidate_models:
-                candidate_models.append("openai/gpt-oss-120b")
-        elif self.current_model == "auto":
-            # Estimate total token size of full messages history + tool schemas
-            total_chars = 0
-            for m in messages:
-                total_chars += len(str(m.get("content", "") or ""))
-                if "tool_calls" in m and isinstance(m["tool_calls"], list):
-                    for tc in m["tool_calls"]:
-                        fn = tc.get("function", {})
-                        total_chars += len(str(fn.get("arguments", "") or ""))
-            est_tokens = (total_chars // 4) + tools_tokens
-
-            if est_tokens > 7000:
-                # Context exceeds Groq 8k TPM limit: proactively route to 1M context model
-                primary_model = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
-                route_reason = "Multi-Tool Large Context (1M OpenRouter Nemotron 550B Free)"
-            else:
-                primary_model, route_reason = classify_intent(last_user_prompt)
-
+        elif self.current_model == "orchestrator":
+            candidate_models = self.get_role_models("executor")
+            primary_model = candidate_models[0]
+            route_reason = f"Orchestrator Executor ({primary_model})"
             pinned_effort = getattr(self, "pinned_effort", None)
             if pinned_effort:
                 self.current_effort = pinned_effort
-            elif "deep reasoning" in route_reason.lower() or "high cot" in route_reason.lower():
+            elif "high" in primary_model.lower():
                 self.current_effort = "high"
             elif primary_model == "gemini/gemini-3.8-flash":
                 self.current_effort = "low"
@@ -259,20 +235,6 @@ class LLMRouter:
                 self.current_effort = None
             if on_route_selected:
                 on_route_selected(primary_model, route_reason)
-            candidate_models = [primary_model]
-            priority_fallbacks = [
-                "gemini/gemini-3.8-flash",
-                "openai/gpt-oss-120b",
-                "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-                "qwen/qwen3.8-27b",
-                "nvidia/nemotron-3-ultra-550b-a55b"
-            ]
-            for m_id in priority_fallbacks:
-                if m_id not in candidate_models:
-                    candidate_models.append(m_id)
-            for m in VERIFIED_CODING_MODELS:
-                if m["id"] not in candidate_models:
-                    candidate_models.append(m["id"])
         else:
             primary_model = self.current_model
             if on_route_selected:

@@ -18,7 +18,10 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
         self.mock_router = MagicMock(spec=LLMRouter)
-        self.mock_router.current_model = "auto"
+        self.mock_router.current_model = "orchestrator"
+        self.mock_router.is_orchestrator_mode.return_value = True
+        self.mock_router.planner_model = "gemini/gemini-3.8-flash-high"
+        self.mock_router.executor_model = "openai/gpt-oss-120b"
         self.mock_router.get_provider_for_model.return_value = "groq"
         self.agent = Agent(router=self.mock_router, workspace=self.test_dir, approval_mode="auto")
 

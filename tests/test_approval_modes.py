@@ -118,17 +118,16 @@ class TestApprovalModes(unittest.TestCase):
         agent = Agent(approval_mode="smart")
         tb = make_toolbar(agent)()
         self.assertIn("Safe", tb.value)
-        # Verify that Safe is left-aligned before the mode and model labels
         idx_safe = tb.value.find("Safe")
-        idx_auto = tb.value.find("auto")
-        self.assertLess(idx_safe, idx_auto)
+        idx_mode = tb.value.find("orch")
+        self.assertLess(idx_safe, idx_mode)
 
         agent.approval_mode = "auto"
         tb_auto = make_toolbar(agent)()
         self.assertIn("Auto-Approve", tb_auto.value)
         idx_auto_appr = tb_auto.value.find("Auto-Approve")
-        idx_mode = tb_auto.value.find("auto")
-        self.assertLess(idx_auto_appr, idx_mode)
+        idx_mode_auto = tb_auto.value.find("orch")
+        self.assertLess(idx_auto_appr, idx_mode_auto)
 
         agent.approval_mode = "strict"
         tb_strict = make_toolbar(agent)()

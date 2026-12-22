@@ -28,6 +28,7 @@ from agx.ui import (
     print_agx_customizations,
     print_models,
     print_model_picker,
+    print_plan_panel,
     print_skills,
     print_rules,
     print_sessions,
@@ -179,10 +180,15 @@ def make_toolbar(agent: Agent):
                 appr_label = "Safe"
                 appr_style = "#8be9fd"
 
-            if is_auto:
-                active_id = getattr(agent, "last_resolved_model", None) or "openai/gpt-oss-120b"
-                mode_name = "auto"
-                shown_model = agent.format_model_label(active_id, is_auto=True)
+            is_orch = (
+                (hasattr(agent.router, "is_orchestrator_mode") and agent.router.is_orchestrator_mode())
+                or agent.router.current_model == "auto"
+            )
+            if is_orch:
+                mode_name = "orch"
+                p_short = agent.format_model_label(getattr(agent.router, "planner_model", "gemini/gemini-3.8-flash-high"), is_auto=True)
+                e_short = agent.format_model_label(getattr(agent.router, "executor_model", "openai/gpt-oss-120b"), is_auto=True)
+                shown_model = f"P:{p_short} / E:{e_short}"
             else:
                 mode_name = "manual"
                 shown_model = model_label
@@ -250,7 +256,7 @@ def make_toolbar(agent: Agent):
 def resolve_model_argument(arg: str) -> str:
     arg_clean = arg.strip().lower()
     if not arg_clean:
-        return "auto"
+        return "orchestrator"
 
     active_models = get_active_available_models()
     # 1. Match by number [1-N] among active models first
@@ -266,8 +272,8 @@ def resolve_model_argument(arg: str) -> str:
         if m["id"].lower() == arg_clean:
             return m["id"]
 
-    if arg_clean in ["auto", "smart", "hybrid"]:
-        return "auto"
+    if arg_clean in ["auto", "smart", "hybrid", "orchestrator", "orch"]:
+        return "orchestrator"
 
     # 3. Match OpenRouter queries FIRST (strictly before Nvidia to prevent 550b/nemotron collision)
     if any(k in arg_clean for k in ["openrouter", ":free", "free"]):
@@ -637,6 +643,88 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         TRACKER.render_usage_panel()
     elif cmd == "/models":
         print_models(agent.router.current_model)
+    elif cmd == "/orchestrator":
+        parts = arg.split(maxsplit=1) if arg else []
+        sub = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not sub:
+            console.print(Panel(
+                f"[bold white]Mode:[/] [cyan]{agent.router.current_model}[/cyan]\n"
+                f"[bold white]Planner (read-only):[/] [green]{agent.router.planner_model}[/green]\n"
+                f"[bold white]Planner Fallbacks:[/] [dim]{', '.join(agent.router.planner_fallbacks) or '(none)'}[/dim]\n"
+                f"[bold white]Executor (coder):[/] [yellow]{agent.router.executor_model}[/yellow]\n"
+                f"[bold white]Executor Fallbacks:[/] [dim]{', '.join(agent.router.executor_fallbacks) or '(none)'}[/dim]\n\n"
+                f"[dim]Usage:\n"
+                f"  /orchestrator on\n"
+                f"  /orchestrator planner <model> [effort]\n"
+                f"  /orchestrator executor <model> [effort]\n"
+                f"  /orchestrator fallback planner|executor <m1,m2|none>\n"
+                f"Privacy: Free cloud tiers may log prompts under provider terms; pin Ollama for offline privacy.[/dim]",
+                title="[bold cyan]🎛️ Orchestrator Configuration[/bold cyan]",
+                border_style="cyan",
+                box=ROUNDED,
+            ))
+            console.print()
+        elif sub == "on":
+            agent.router.set_model("orchestrator")
+            agent.last_resolved_model = None
+            console.print("[bold green]✔ Orchestrator Mode enabled.[/bold green]\n")
+        elif sub in ("planner", "executor"):
+            if not rest:
+                console.print(f"[yellow]Usage: /orchestrator {sub} <model> [effort][/yellow]\n")
+            else:
+                model_id, effort = parse_model_and_effort(rest)
+                if effort and "gemini" in model_id.lower() and effort == "high" and not model_id.endswith("-high"):
+                    model_id = f"{model_id}-high"
+                kwargs = {"planner_model": model_id} if sub == "planner" else {"executor_model": model_id}
+                agent.router.set_orchestrator_models(**kwargs)
+                console.print(f"[bold green]✔ Orchestrator {sub.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]\n")
+        elif sub == "fallback":
+            fb_parts = rest.split(maxsplit=1)
+            if len(fb_parts) < 2 or fb_parts[0].lower() not in ("planner", "executor"):
+                console.print("[yellow]Usage: /orchestrator fallback planner|executor <m1,m2|none>[/yellow]\n")
+            else:
+                role_name = fb_parts[0].lower()
+                raw_list = fb_parts[1].strip()
+                fbs = [] if raw_list.lower() in ("none", "-", "clear") else [resolve_model_argument(x.strip()) for x in raw_list.split(",") if x.strip()]
+                kwargs = {"planner_fallbacks": fbs} if role_name == "planner" else {"executor_fallbacks": fbs}
+                agent.router.set_orchestrator_models(**kwargs)
+                console.print(f"[bold green]✔ {role_name.capitalize()} fallbacks set to:[/bold green] [dim]{', '.join(fbs) or '(none)'}[/dim]\n")
+        else:
+            console.print("[yellow]Usage: /orchestrator [on | planner <model> | executor <model> | fallback planner|executor <list>][/yellow]\n")
+    elif cmd == "/plan":
+        if not arg:
+            console.print("[yellow]Usage: /plan <task description>[/yellow]\n")
+        else:
+            from agx.orchestrator import Orchestrator
+            orch = Orchestrator(
+                router=agent.router,
+                workspace=agent.workspace,
+                approval_mode=getattr(agent, "approval_mode", "smart"),
+                session_id=agent.session_id,
+                agent=agent,
+            )
+            handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+            agent.is_busy = True
+            try:
+                plan = orch.plan_phase(
+                    goal=arg,
+                    on_content=handler.on_content,
+                    on_reasoning=handler.on_reasoning,
+                    on_tool_start=handler.on_tool_start,
+                    on_tool_delta=handler.on_tool_delta,
+                    on_tool_finish=handler.on_tool_finish,
+                    on_route_selected=handler.on_route_selected,
+                )
+            finally:
+                agent.is_busy = False
+            handler.finish_turn()
+            print_plan_panel(plan)
+            if getattr(agent, "approval_mode", "smart") in ("auto", "yolo", "accept-all", "all"):
+                res = orch.execute_phase(plan, approved_hash=plan.plan_hash)
+                console.print(f"[bold cyan]● Orchestrator Result:[/bold cyan] {res['state']} • {res['verification_status']}\n")
+            else:
+                console.print(f"[dim]Plan saved ({plan.plan_hash}). Run interactively to approve & execute.[/dim]\n")
     elif cmd == "/model":
         effort = None
         if not arg:
@@ -834,7 +922,86 @@ def run_interactive(agent: Agent):
             if user_input.startswith("/"):
                 cmd_token = user_input.split(maxsplit=1)[0].lower()
                 resolved_cmd = SLASH_ALIASES.get(cmd_token, cmd_token)
-                mutating_cmds = {"/clear", "/compact", "/resume", "/test-loop", "/agx", "/agx-customizations", "/model", "/approval"}
+
+                # Special /plan flow: release turn_lock while awaiting user approval!
+                if resolved_cmd == "/plan":
+                    plan_arg = user_input.split(maxsplit=1)[1].strip() if " " in user_input else ""
+                    if not plan_arg:
+                        console.print("[yellow]Usage: /plan <task description>[/yellow]\n")
+                        continue
+                    lock = getattr(agent, "turn_lock", None)
+                    acquired = lock.acquire(blocking=False) if lock is not None else False
+                    if getattr(agent, "is_busy", False) or (lock is not None and not acquired):
+                        if acquired:
+                            lock.release()
+                        console.print("[yellow]Agent is currently busy. Wait for the active turn to finish or run /stop first.[/yellow]\n")
+                        continue
+                    from agx.orchestrator import Orchestrator
+                    orch = Orchestrator(
+                        router=agent.router,
+                        workspace=agent.workspace,
+                        approval_mode=getattr(agent, "approval_mode", "smart"),
+                        session_id=agent.session_id,
+                        agent=agent,
+                    )
+                    plan = None
+                    try:
+                        agent.is_busy = True
+                        handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+                        plan = orch.plan_phase(
+                            goal=plan_arg,
+                            on_content=handler.on_content,
+                            on_reasoning=handler.on_reasoning,
+                            on_tool_start=handler.on_tool_start,
+                            on_tool_delta=handler.on_tool_delta,
+                            on_tool_finish=handler.on_tool_finish,
+                            on_route_selected=handler.on_route_selected,
+                            confirmation_handler=confirm_handler,
+                        )
+                        handler.finish_turn()
+                    finally:
+                        agent.is_busy = False
+                        if acquired:
+                            lock.release()
+
+                    if not plan:
+                        continue
+                    print_plan_panel(plan)
+                    try:
+                        choice = input(f"Approve plan [{plan.plan_hash}] for execution? [y/N]: ").strip().lower()
+                    except (KeyboardInterrupt, EOFError):
+                        choice = "n"
+                    if choice not in ("y", "yes", "e", "evet"):
+                        console.print("[yellow]✖ Plan cancelled by user.[/yellow]\n")
+                        continue
+
+                    acquired = lock.acquire(blocking=False) if lock is not None else False
+                    if lock is not None and not acquired:
+                        console.print("[yellow]Agent became busy; plan execution deferred.[/yellow]\n")
+                        continue
+                    try:
+                        agent.is_busy = True
+                        exec_handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+                        res = orch.execute_phase(
+                            plan,
+                            approved_hash=plan.plan_hash,
+                            on_content=exec_handler.on_content,
+                            on_reasoning=exec_handler.on_reasoning,
+                            on_tool_start=exec_handler.on_tool_start,
+                            on_tool_delta=exec_handler.on_tool_delta,
+                            on_tool_finish=exec_handler.on_tool_finish,
+                            on_route_selected=exec_handler.on_route_selected,
+                            confirmation_handler=confirm_handler,
+                        )
+                        exec_handler.finish_turn()
+                        console.print(f"[bold cyan]● Orchestrator Result:[/bold cyan] {res['state']} • {res['verification_status']}\n")
+                    finally:
+                        agent.is_busy = False
+                        if acquired:
+                            lock.release()
+                    continue
+
+                mutating_cmds = {"/clear", "/compact", "/resume", "/test-loop", "/agx", "/agx-customizations", "/model", "/orchestrator", "/approval"}
                 is_unknown_or_skill = (resolved_cmd not in SLASH_COMMANDS and not resolved_cmd.startswith("/approval") and not resolved_cmd.startswith("/github"))
                 needs_lock = (resolved_cmd in mutating_cmds or is_unknown_or_skill)
                 if needs_lock:
@@ -921,7 +1088,9 @@ def main():
 
     parser = argparse.ArgumentParser(description="AGX: Antigravity-Style AI Agent with Nvidia NIM and Groq Router")
     parser.add_argument("-p", "--print", "--prompt", dest="prompt", help="Run a single prompt non-interactively and exit.")
-    parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'auto' for task-based routing.")
+    parser.add_argument("-m", "--model", default=DEFAULT_MODEL, help="Model ID or 'orchestrator' (legacy 'auto' maps to 'orchestrator').")
+    parser.add_argument("--planner", default=None, help="Planner model ID for Orchestrator Mode (read-only architect).")
+    parser.add_argument("--executor", default=None, help="Executor model ID for Orchestrator Mode (fast coder).")
     parser.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"], help="Reasoning effort level for supported models.")
     parser.add_argument("-w", "--workspace", default=None, help="Path to active workspace directory.")
     parser.add_argument("-r", "--resume", action="store_true", help="Resume latest saved session conversation.")
@@ -943,7 +1112,7 @@ def main():
     from agx.config import reload_api_keys
     reload_api_keys(workspace=args.workspace)
     approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
-    router = LLMRouter(current_model=args.model)
+    router = LLMRouter(current_model=args.model, planner_model=args.planner, executor_model=args.executor)
     if args.effort:
         router.set_model(args.model, effort=args.effort)
     agent = Agent(router=router, workspace=args.workspace, approval_mode=approval_mode)

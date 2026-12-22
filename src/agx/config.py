@@ -409,5 +409,89 @@ VERIFIED_CODING_MODELS = [
     }
 ]
 
-DEFAULT_MODEL = "auto"
+DEFAULT_MODEL = "orchestrator"
 SUPPORTED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+LEGACY_AUTO_ALIASES = {"auto", "smart", "hybrid"}
+ORCHESTRATOR_CONFIG_FILE = CONFIG_DIR / "orchestrator.json"
+PLANS_DIR = CONFIG_DIR / "plans"
+
+
+def normalize_model_mode(model_id: str) -> str:
+    """Normalizes legacy 'auto'/'smart'/'hybrid' identifiers to 'orchestrator'."""
+    raw = (model_id or "").strip()
+    if not raw or raw.lower() in LEGACY_AUTO_ALIASES:
+        return "orchestrator"
+    if raw.lower() in ("orchestrator", "orch"):
+        return "orchestrator"
+    return raw
+
+
+def get_default_role_models(keys: Optional[Dict[str, str]] = None) -> Tuple[str, str]:
+    """Returns (planner_model, executor_model) defaults based on configured API keys."""
+    k = keys if keys is not None else load_api_keys()
+    if k.get("GEMINI_API_KEY"):
+        planner = "gemini/gemini-3.8-flash-high"
+    elif k.get("OPENROUTER_API_KEY"):
+        planner = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+    elif k.get("NVIDIA_API_KEY"):
+        planner = "nvidia/nemotron-3-ultra-550b-a55b"
+    elif k.get("GROQ_API_KEY"):
+        planner = "openai/gpt-oss-120b"
+    else:
+        planner = "ollama/qwen2.5-coder:7b"
+
+    if k.get("GROQ_API_KEY"):
+        executor = "openai/gpt-oss-120b"
+    elif k.get("GEMINI_API_KEY"):
+        executor = "gemini/gemini-3.8-flash"
+    elif k.get("OPENROUTER_API_KEY"):
+        executor = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+    else:
+        executor = "ollama/qwen2.5-coder:7b"
+
+    return planner, executor
+
+
+def load_orchestrator_config(keys: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Loads persisted Orchestrator Planner/Executor configuration merged with defaults."""
+    default_planner, default_executor = get_default_role_models(keys=keys)
+    cfg: Dict[str, Any] = {
+        "planner_model": default_planner,
+        "executor_model": default_executor,
+        "planner_fallbacks": [],
+        "executor_fallbacks": [],
+    }
+    if ORCHESTRATOR_CONFIG_FILE.is_file():
+        try:
+            data = json.loads(ORCHESTRATOR_CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                if isinstance(data.get("planner_model"), str) and data["planner_model"].strip():
+                    cfg["planner_model"] = data["planner_model"].strip()
+                if isinstance(data.get("executor_model"), str) and data["executor_model"].strip():
+                    cfg["executor_model"] = data["executor_model"].strip()
+                if isinstance(data.get("planner_fallbacks"), list):
+                    cfg["planner_fallbacks"] = [str(m).strip() for m in data["planner_fallbacks"] if str(m).strip()]
+                if isinstance(data.get("executor_fallbacks"), list):
+                    cfg["executor_fallbacks"] = [str(m).strip() for m in data["executor_fallbacks"] if str(m).strip()]
+        except Exception:
+            pass
+    return cfg
+
+
+def save_orchestrator_config(cfg: Dict[str, Any]) -> Path:
+    """Atomically persists Orchestrator Planner/Executor configuration to ~/.agx/orchestrator.json."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "planner_model": str(cfg.get("planner_model") or "").strip(),
+            "executor_model": str(cfg.get("executor_model") or "").strip(),
+            "planner_fallbacks": [str(m).strip() for m in (cfg.get("planner_fallbacks") or []) if str(m).strip()],
+            "executor_fallbacks": [str(m).strip() for m in (cfg.get("executor_fallbacks") or []) if str(m).strip()],
+        },
+        indent=2,
+    )
+    tmp_path = ORCHESTRATOR_CONFIG_FILE.with_name(f".{ORCHESTRATOR_CONFIG_FILE.name}.{os.getpid()}.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(payload)
+    os.replace(tmp_path, ORCHESTRATOR_CONFIG_FILE)
+    return ORCHESTRATOR_CONFIG_FILE

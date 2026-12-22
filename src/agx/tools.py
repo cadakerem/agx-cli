@@ -538,7 +538,16 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
     for f in target_files:
         if not f.is_file():
             continue
-        if any(fnmatch.fnmatch(f.name.lower(), g.lower()) for g in _SEARCH_SECRET_GLOBS):
+        try:
+            f_resolved = f.resolve()
+            if p.is_dir():
+                f_resolved.relative_to(p)
+        except (ValueError, OSError):
+            continue
+        if any(
+            fnmatch.fnmatch(f.name.lower(), g.lower()) or fnmatch.fnmatch(f_resolved.name.lower(), g.lower())
+            for g in _SEARCH_SECRET_GLOBS
+        ):
             continue
         rel_parts = f.relative_to(p).parts if p.is_dir() else (f.name,)
         if any(part in ignored_dirs for part in rel_parts):

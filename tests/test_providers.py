@@ -65,7 +65,7 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         with patch("agx.config.load_api_keys", return_value={"GEMINI_API_KEY": "g", "GROQ_API_KEY": "q", "OPENROUTER_API_KEY": "o"}):
             active = get_active_available_models()
         active_ids = [m["id"] for m in active]
-        self.assertIn("auto", active_ids)
+        self.assertIn("orchestrator", active_ids)
         self.assertIn("gemini/gemini-3.8-flash", active_ids)
         self.assertIn("openai/gpt-oss-120b", active_ids)
         # OpenRouter is configured with active key, retired GitHub models should not appear
@@ -101,11 +101,10 @@ class TestMultiProviderArchitecture(unittest.TestCase):
         agent.router.set_model("gemini/gemini-3.8-flash", effort="high")
         self.assertEqual(agent.get_model_display_name(), "Google (gemini-3.8-flash [HIGH])")
 
-        # 4. Auto mode
+        # 4. Orchestrator mode (legacy 'auto' migrates cleanly)
         agent.router.set_model("auto")
-        self.assertEqual(agent.get_model_display_name(), "auto (Groq 120B LPU)")
-        agent.last_resolved_model = "gemini/gemini-3.8-flash"
-        self.assertEqual(agent.get_model_display_name(), "auto (Google Gemini 3.8 Flash)")
+        self.assertEqual(agent.router.current_model, "orchestrator")
+        self.assertIn("orchestrator", agent.get_model_display_name())
         self.assertIn("groq", agent.get_quota_display())
         self.assertIn("gemini", agent.get_quota_display())
 
@@ -205,37 +204,23 @@ class TestMultiProviderArchitecture(unittest.TestCase):
             self.assertIn("\033[38;2;98;114;164m", clean)
             self.assertNotIn("?[38;2", clean)
 
-    def test_auto_route_large_context_to_1m_nemotron(self):
-        """Ensure auto-mode routes multi-tool turns exceeding 7,000 tokens to 1M Nemotron 550B Free."""
-        from unittest.mock import MagicMock
-        router = LLMRouter(current_model="auto")
-
-        # Create large messages list (>30,000 chars -> >7,500 tokens)
-        large_content = "X" * 32000
-        large_messages = [
-            {"role": "user", "content": "What is status?"},
-            {"role": "assistant", "content": "Checking..."},
-            {"role": "tool", "content": large_content}
-        ]
-
-        mock_openrouter = MagicMock()
-        mock_chunk = MagicMock()
-        mock_chunk.choices = [MagicMock()]
-        mock_chunk.choices[0].delta.content = "Summary of large codebase"
-        mock_chunk.choices[0].delta.reasoning_content = None
-        mock_chunk.choices[0].delta.tool_calls = None
-        mock_raw = MagicMock()
-        mock_raw.headers = {}
-        mock_raw.parse.return_value = [mock_chunk]
-        mock_openrouter.chat.completions.with_raw_response.create.return_value = mock_raw
-        router.clients["openrouter"] = mock_openrouter
-
-        content, _, _, resolved_id = router.stream_completion(
-            messages=large_messages
+    def test_orchestrator_role_models_and_explicit_fallbacks(self):
+        """Ensure Orchestrator routes roles using explicit planner/executor models & fallbacks (no regex)."""
+        router = LLMRouter(
+            current_model="orchestrator",
+            planner_model="gemini/gemini-3.8-flash-high",
+            executor_model="openai/gpt-oss-120b",
+            planner_fallbacks=["openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"],
+            executor_fallbacks=["qwen/qwen3.8-27b"],
         )
-
-        self.assertEqual(content, "Summary of large codebase")
-        self.assertEqual(resolved_id, "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        self.assertEqual(
+            router.get_role_models("planner"),
+            ["gemini/gemini-3.8-flash-high", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"],
+        )
+        self.assertEqual(
+            router.get_role_models("executor"),
+            ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
+        )
 
 if __name__ == "__main__":
     unittest.main()

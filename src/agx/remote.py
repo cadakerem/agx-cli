@@ -538,6 +538,16 @@ class TelegramRemoteBridge:
             )
             self.client.send_message(chat_id, status_text)
 
+        elif raw_cmd in ["/orchestrator", "/orch"]:
+            r = self.agent.router
+            msg = (
+                f"🎛️ *Orchestrator Configuration*\n"
+                f"• *Mode*: `{r.current_model}`\n"
+                f"• *Planner*: `{getattr(r, 'planner_model', 'n/a')}`\n"
+                f"• *Executor*: `{getattr(r, 'executor_model', 'n/a')}`"
+            )
+            self.client.send_message(chat_id, msg)
+
         elif raw_cmd in ["/model", "/models"]:
             if not arg:
                 from agx.ui import get_active_available_models

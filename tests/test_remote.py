@@ -254,7 +254,7 @@ class TestRemoteBridge(unittest.TestCase):
         agent._last_ctrl_c = time.time()
         warning_out = tb()
         self.assertIn("press ctrl+c again to exit", str(warning_out))
-        self.assertIn("Groq 120B LPU", str(warning_out))
+        self.assertIn("orchestrator", str(warning_out))
 
     def test_create_prompt_session_ctrl_c_keybinding(self):
         """Verify prompt session c-c handler clears buffer, sets warning, or exits on double Ctrl+C."""

@@ -254,7 +254,7 @@ class TestPhase2ParityAndHardening(unittest.TestCase):
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
         )
 
-        router = LLMRouter(current_model="auto")
+        router = LLMRouter(current_model="auto", executor_model="openai/gpt-oss-120b")
         router.set_model("auto", effort="xhigh")
         router.clients["groq"] = MagicMock()
         router.clients["gemini"] = MagicMock()

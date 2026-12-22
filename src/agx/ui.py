@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 from typing import Optional, Callable, List, Tuple, Dict, Any
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.markdown import Markdown
@@ -1495,7 +1496,7 @@ class UIStreamHandler:
             self.tool_thread = threading.Thread(target=self._run_tool_pulse, daemon=True)
             self.tool_thread.start()
         else:
-            console.print(f"[bold #ffb86c]● {verb}[/bold #ffb86c] [white]{short_detail}[/white]")
+            console.print(f"[bold #ffb86c]● {rich_escape(verb)}[/bold #ffb86c] [white]{rich_escape(short_detail)}[/white]")
 
     def on_tool_finish(self, name: str, result: str):
         patch_active = is_patch_stdout_active()
@@ -1538,13 +1539,13 @@ class UIStreamHandler:
             except Exception:
                 pass
 
-        console.print(f"[{dot_color}]●[/{dot_color}] [bold #e5c07b]{verb}[/bold #e5c07b] [dim]{detail} ({duration:.1f}s)[/dim]")
+        console.print(f"[{dot_color}]●[/{dot_color}] [bold #e5c07b]{rich_escape(verb)}[/bold #e5c07b] [dim]{rich_escape(detail)} ({duration:.1f}s)[/dim]")
 
         # If tool returned an explicit error, show a brief dim red hint
         lines = result.strip().splitlines()
         first_line = lines[0] if lines else ""
         if first_line.lower().startswith("error:"):
-            console.print(f"  [dim red]{first_line[:85]}[/dim red]")
+            console.print(f"  [dim red]{rich_escape(first_line[:85])}[/dim red]")
 
     def finish_turn(self):
         self._flush_thought()
@@ -1555,9 +1556,12 @@ class UIStreamHandler:
         _invalidate_active_prompt_app()
 
 class SafeFileHistory(FileHistory):
-    """FileHistory that guarantees all strings are cleansed of invalid surrogate characters before UTF-8 writing."""
+    """FileHistory that sanitizes surrogates and never persists plaintext API keys."""
     def store_string(self, string: str) -> None:
         safe_string = sanitize_surrogates(string)
+        stripped = safe_string.lstrip().lower()
+        if stripped.startswith("/key ") or stripped.startswith("/apikey "):
+            return
         super().store_string(safe_string)
 
 def create_prompt_session(

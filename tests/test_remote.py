@@ -98,6 +98,9 @@ class TestRemoteBridge(unittest.TestCase):
         agent_mock.run_turn.return_value = ("Test answer", "Groq LPU", 1.2, 50)
         bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
         bridge.client.send_message = MagicMock()
+        bridge.client.send_chat_action = MagicMock()
+        bridge.client.send_voice = MagicMock()
+        bridge.synthesize_voice = MagicMock(return_value=None)
         bridge.client.get_file = MagicMock(return_value={"file_path": "voice/test.oga"})
         bridge.client.download_file_bytes = MagicMock(return_value=b"fake_audio_bytes")
         bridge.transcribe_voice = MagicMock(return_value="testleri calistir")
@@ -123,6 +126,9 @@ class TestRemoteBridge(unittest.TestCase):
         agent_mock = MagicMock()
         bridge = TelegramRemoteBridge(agent=agent_mock, bot_token="fake_token", allowed_chat_ids=[5716841896])
         bridge.client.send_message = MagicMock()
+        bridge.client.send_chat_action = MagicMock()
+        bridge.client.send_voice = MagicMock()
+        bridge.synthesize_voice = MagicMock(return_value=None)
         bridge.get_git_change_summary = MagicMock(return_value="📂 *Changes*: `router.py` (1 file changed, 1 insertion(+))")
 
         # Simulate agent invoking callbacks during run_turn

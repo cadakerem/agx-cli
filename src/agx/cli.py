@@ -391,17 +391,21 @@ def run_test_loop(agent: Agent, test_cmd: str = "", max_iterations: int = 3) -> 
             )
 
             handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
-            agent.run_turn(
-                user_input=repair_prompt,
-                on_content=handler.on_content,
-                on_reasoning=handler.on_reasoning,
-                on_tool_start=handler.on_tool_start,
-                on_tool_delta=handler.on_tool_delta,
-                on_tool_finish=handler.on_tool_finish,
-                on_route_selected=handler.on_route_selected,
-                on_thinking_start=handler.start_thinking,
-                on_attached_files=handler.on_attached_files
-            )
+            agent.is_busy = True
+            try:
+                agent.run_turn(
+                    user_input=repair_prompt,
+                    on_content=handler.on_content,
+                    on_reasoning=handler.on_reasoning,
+                    on_tool_start=handler.on_tool_start,
+                    on_tool_delta=handler.on_tool_delta,
+                    on_tool_finish=handler.on_tool_finish,
+                    on_route_selected=handler.on_route_selected,
+                    on_thinking_start=handler.start_thinking,
+                    on_attached_files=handler.on_attached_files
+                )
+            finally:
+                agent.is_busy = False
             handler.finish_turn()
             console.print(f"\n[bold yellow]Re-running test command after AGX repair attempt {attempt}...[/bold yellow]\n")
 
@@ -411,6 +415,24 @@ def run_test_loop(agent: Agent, test_cmd: str = "", max_iterations: int = 3) -> 
         except Exception as e:
             console.print(f"[bold red]❌ Test execution error: {e}[/bold red]\n")
             return False
+
+    # Final verification pass after last repair attempt
+    try:
+        final_proc = subprocess.run(
+            clean_cmd,
+            shell=True,
+            cwd=agent.workspace,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            encoding="utf-8",
+            errors="replace"
+        )
+        if final_proc.returncode == 0:
+            console.print(f"[bold green]✔ All tests PASSED on final verification after {max_iterations} repair attempt(s)![/bold green]\n")
+            return True
+    except Exception:
+        pass
 
     console.print(f"[bold red]⚠️  Maximum repair iterations reached ({max_iterations}). Tests are still failing.[/bold red]\n")
     return False
@@ -441,17 +463,21 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         else:
             guide_prompt = f"<CUSTOMIZATION_QUERY>The user is asking about AGX / Antigravity customizations:\n{arg}\nProvide exact, practical guidance based on Rules.md, ~/.agents/skills, and agx-antigravity-asistan.md.</CUSTOMIZATION_QUERY>"
             handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
-            agent.run_turn(
-                user_input=guide_prompt,
-                on_content=handler.on_content,
-                on_reasoning=handler.on_reasoning,
-                on_tool_start=handler.on_tool_start,
-                on_tool_delta=handler.on_tool_delta,
-                on_tool_finish=handler.on_tool_finish,
-                on_route_selected=handler.on_route_selected,
-                on_thinking_start=handler.start_thinking,
-                on_attached_files=handler.on_attached_files
-            )
+            agent.is_busy = True
+            try:
+                agent.run_turn(
+                    user_input=guide_prompt,
+                    on_content=handler.on_content,
+                    on_reasoning=handler.on_reasoning,
+                    on_tool_start=handler.on_tool_start,
+                    on_tool_delta=handler.on_tool_delta,
+                    on_tool_finish=handler.on_tool_finish,
+                    on_route_selected=handler.on_route_selected,
+                    on_thinking_start=handler.start_thinking,
+                    on_attached_files=handler.on_attached_files
+                )
+            finally:
+                agent.is_busy = False
             handler.finish_turn()
     elif cmd == "/thought":
         print_thought(agent)
@@ -672,17 +698,21 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             skill_prompt = f"<SKILL>The user has explicitly invoked the ({skill_match['name']}) skill. You must strictly follow the instructions in this skill to process their request. Path: {skill_match['path']}\nQuery: {user_query}</SKILL>"
 
             handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
-            agent.run_turn(
-                user_input=skill_prompt,
-                on_content=handler.on_content,
-                on_reasoning=handler.on_reasoning,
-                on_tool_start=handler.on_tool_start,
-                on_tool_delta=handler.on_tool_delta,
-                on_tool_finish=handler.on_tool_finish,
-                on_route_selected=handler.on_route_selected,
-                on_thinking_start=handler.start_thinking,
-                on_attached_files=handler.on_attached_files
-            )
+            agent.is_busy = True
+            try:
+                agent.run_turn(
+                    user_input=skill_prompt,
+                    on_content=handler.on_content,
+                    on_reasoning=handler.on_reasoning,
+                    on_tool_start=handler.on_tool_start,
+                    on_tool_delta=handler.on_tool_delta,
+                    on_tool_finish=handler.on_tool_finish,
+                    on_route_selected=handler.on_route_selected,
+                    on_thinking_start=handler.start_thinking,
+                    on_attached_files=handler.on_attached_files
+                )
+            finally:
+                agent.is_busy = False
             handler.finish_turn()
             return False
 
@@ -709,12 +739,12 @@ def run_interactive(agent: Agent):
             if not current_prompt:
                 continue
 
-            agent.is_busy = True
             if hasattr(agent, "turn_lock"):
                 agent.turn_lock.acquire()
 
             handler = None
             try:
+                agent.is_busy = True
                 handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
                 agent._active_ui_handler = handler
                 if getattr(agent, "remote_bridge", None) and agent.remote_bridge.is_active():
@@ -910,6 +940,8 @@ def main():
                 k, v = item.split("=", 1)
                 save_api_key(k, v)
 
+    from agx.config import reload_api_keys
+    reload_api_keys(workspace=args.workspace)
     approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
     router = LLMRouter(current_model=args.model)
     if args.effort:

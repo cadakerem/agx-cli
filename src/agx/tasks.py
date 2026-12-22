@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import atexit
 import signal
 import platform
 import subprocess
@@ -62,12 +63,21 @@ class TaskInfo:
     def close(self):
         try:
             if self.proc.poll() is None:
-                self.proc.terminate()
+                if platform.system() != "Windows":
+                    try:
+                        os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+                    except Exception:
+                        self.proc.terminate()
+                else:
+                    self.proc.terminate()
                 try:
                     self.proc.wait(timeout=1)
                 except Exception:
                     try:
-                        self.proc.kill()
+                        if platform.system() != "Windows":
+                            os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+                        else:
+                            self.proc.kill()
                     except Exception:
                         pass
         except Exception:
@@ -107,7 +117,7 @@ class TaskManager:
             task_id = f"task_{self._counter:03d}"
             self._counter += 1
 
-        log_file = self.tasks_dir / f"{task_id}.log"
+        log_file = self.tasks_dir / f"{task_id}_{os.getpid()}.log"
         log_handle = open(log_file, "w", encoding="utf-8", errors="replace")
         log_handle.write(f"=== AGX Background Task [{task_id}] ===\n")
         log_handle.write(f"Started: {datetime.now().isoformat()}\n")
@@ -121,16 +131,18 @@ class TaskManager:
         try:
             # If on Windows, CREATE_NEW_PROCESS_GROUP can be used for clean tree kill
             creation_flags = 0
+            popen_kwargs: Dict[str, Any] = {
+                "stdout": log_handle,
+                "stderr": subprocess.STDOUT,
+                "cwd": cwd,
+            }
             if platform.system() == "Windows" and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
                 creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
+                popen_kwargs["creationflags"] = creation_flags
+            elif platform.system() != "Windows":
+                popen_kwargs["start_new_session"] = True
 
-            proc = subprocess.Popen(
-                cmd_args,
-                stdout=log_handle,
-                stderr=subprocess.STDOUT,
-                cwd=cwd,
-                creationflags=creation_flags
-            )
+            proc = subprocess.Popen(cmd_args, **popen_kwargs)
         except Exception as e:
             log_handle.write(f"\n[Error launching process: {e}]\n")
             try:
@@ -231,13 +243,19 @@ class TaskManager:
                     pass
         else:
             try:
-                task.proc.terminate()
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                except Exception:
+                    task.proc.terminate()
                 task.proc.wait(timeout=2)
             except Exception:
                 try:
-                    task.proc.kill()
+                    os.killpg(os.getpgid(pid), signal.SIGKILL)
                 except Exception:
-                    pass
+                    try:
+                        task.proc.kill()
+                    except Exception:
+                        pass
 
         if task.log_handle and not getattr(task.log_handle, "closed", False):
             try:
@@ -258,3 +276,4 @@ class TaskManager:
 
 # Global Task Manager Singleton
 TASK_MANAGER = TaskManager()
+atexit.register(TASK_MANAGER.close_all)

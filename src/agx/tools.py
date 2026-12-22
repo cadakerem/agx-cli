@@ -52,7 +52,8 @@ def tool_read_file(path: str, start_line: int = None, end_line: int = None, work
         return f"Error: '{path}' is a directory, not a file."
     
     try:
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
         total_lines = len(lines)
         
         start = max(1, start_line) if start_line else 1
@@ -62,7 +63,11 @@ def tool_read_file(path: str, start_line: int = None, end_line: int = None, work
         output = [f"--- File: {p} (Lines {start}-{end} of {total_lines}) ---"]
         for idx, line in enumerate(selected, start=start):
             output.append(f"{idx:4d} | {line.rstrip()}")
-        return "\n".join(output)
+        result = "\n".join(output)
+        max_chars = 32000
+        if len(result) > max_chars:
+            result = result[:max_chars] + f"\n\n[... Output truncated at {max_chars} characters. Use start_line/end_line to read further ...]"
+        return result
     except Exception as e:
         return f"Error reading file: {e}"
 
@@ -85,14 +90,18 @@ def tool_edit_file(path: str, target: str, replacement: str, workspace: Optional
     if not p.exists():
         return f"Error: File '{path}' does not exist."
     
+    if not target:
+        return "Error: 'target' cannot be empty."
     try:
-        content = p.read_text(encoding="utf-8")
+        with open(p, "r", encoding="utf-8", newline="") as f:
+            content = f.read()
         if target not in content:
             return f"Error: Exact target text not found in '{path}'. Please verify whitespace and line breaks."
         
         count = content.count(target)
         new_content = content.replace(target, replacement, 1)
-        p.write_text(new_content, encoding="utf-8")
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            f.write(new_content)
         return f"Success: Replaced 1 occurrence of target in '{path}' (remaining matches: {count - 1})."
     except Exception as e:
         return f"Error editing file: {e}"
@@ -146,7 +155,16 @@ def tool_run_command(command: str, timeout: int = 60, background: bool = False, 
         if not out and not err:
             result.append("(Command produced no output)")
         result.append(f"Exit Code: {proc.returncode}")
-        return "\n\n".join(result)
+        joined = "\n\n".join(result)
+        max_chars = 24000
+        if len(joined) > max_chars:
+            half = max_chars // 2
+            joined = (
+                f"{joined[:half]}\n\n"
+                f"[... Output truncated ({len(joined)} chars total, showing first {half} and last {half}) ...]\n\n"
+                f"{joined[-half:]}"
+            )
+        return joined
     except subprocess.TimeoutExpired:
         return f"Error: Command timed out after {timeout} seconds."
     except Exception as e:
@@ -319,20 +337,19 @@ def tool_search_web(query: str, max_results: int = 5) -> str:
         out.append(f"{i}. [{it['title']}]({it['url']}){snippet_text}")
     return "\n\n".join(out)
 
-def tool_fetch_url(url: str, max_length: int = 4000) -> str:
-    """Fetches a webpage, cleans HTML boilerplate, and returns structured text."""
-    import urllib.request
-    import urllib.parse
-    import re
-    import html
+def _validate_url_ssrf(url: str) -> Optional[str]:
+    """Validates URL scheme and checks hostname/resolved IPs against private/local ranges. Returns error string or None."""
+    import ipaddress
+    import socket
 
-    if not url.startswith("http://") and not url.startswith("https://"):
+    if not isinstance(url, str) or not (url.startswith("http://") or url.startswith("https://")):
         return f"Error: Invalid URL scheme. URL must start with http:// or https://: {url}"
 
     try:
-        import ipaddress
         parsed = urllib.parse.urlparse(url)
         hostname = (parsed.hostname or "").lower().strip("[]")
+        if not hostname:
+            return f"Error: Missing hostname in URL: {url}"
         blocked_hosts = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254", "metadata.google.internal"}
         if hostname in blocked_hosts or hostname.endswith(".local") or hostname.endswith(".internal"):
             return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
@@ -341,7 +358,6 @@ def tool_fetch_url(url: str, max_length: int = 4000) -> str:
             if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast or ip_obj.is_unspecified:
                 return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
         except ValueError:
-            import socket
             try:
                 addr_infos = socket.getaddrinfo(hostname, None)
                 for info in addr_infos:
@@ -351,23 +367,61 @@ def tool_fetch_url(url: str, max_length: int = 4000) -> str:
                         return f"Error: Access to private/local network or cloud metadata address is blocked: {url}"
             except socket.gaierror:
                 pass
-    except Exception:
-        pass
-
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            content_type = resp.headers.get("Content-Type", "")
-            raw = resp.read()
-            charset = "utf-8"
-            if "charset=" in content_type:
-                charset = content_type.split("charset=")[-1].split(";")[0].strip()
-            text = raw.decode(charset, errors="replace")
     except Exception as e:
-        return f"Error fetching URL '{url}': {e}"
+        return f"Error: Invalid or unsafe URL '{url}': {e}"
+    return None
+
+
+def tool_fetch_url(url: str, max_length: int = 4000) -> str:
+    """Fetches a webpage, cleans HTML boilerplate, and returns structured text."""
+    import urllib.request
+    import urllib.error
+    import urllib.parse
+    import re
+    import html
+
+    ssrf_err = _validate_url_ssrf(url)
+    if ssrf_err:
+        return ssrf_err
+
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    current_url = url
+    max_redirects = 5
+    max_bytes = 1_048_576
+    text = ""
+    try:
+        for _ in range(max_redirects + 1):
+            req = urllib.request.Request(current_url, headers=headers)
+            try:
+                with opener.open(req, timeout=12) as resp:
+                    content_type = resp.headers.get("Content-Type", "")
+                    raw = resp.read(max_bytes)
+                    charset = "utf-8"
+                    if "charset=" in content_type:
+                        charset = content_type.split("charset=")[-1].split(";")[0].strip()
+                    text = raw.decode(charset, errors="replace")
+                    break
+            except urllib.error.HTTPError as he:
+                if he.code in (301, 302, 303, 307, 308):
+                    loc = he.headers.get("Location")
+                    if not loc:
+                        return f"Error fetching URL '{current_url}': Redirect ({he.code}) missing Location header."
+                    next_url = urllib.parse.urljoin(current_url, loc)
+                    redir_err = _validate_url_ssrf(next_url)
+                    if redir_err:
+                        return redir_err
+                    current_url = next_url
+                    continue
+                return f"Error fetching URL '{current_url}': {he}"
+        else:
+            return f"Error fetching URL '{url}': Too many redirects (>{max_redirects})."
+    except Exception as e:
+        return f"Error fetching URL '{current_url}': {e}"
 
     # Clean HTML: remove scripts, styles, navigations, footers, svg, noscript
     text = re.sub(r'<(script|style|nav|footer|header|svg|noscript)[^>]*>.*?</\1>', '', text, flags=re.DOTALL | re.IGNORECASE)
@@ -424,10 +478,12 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
                 "--max-filesize", "1500K",
                 "--glob", "!{.git,node_modules,__pycache__,.venv,venv,.agx,.gemini,dist,build}/*",
                 "-i",
+                "-e",
                 pattern,
+                "--",
                 str(p)
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL)
             if res.returncode in [0, 1] and res.stdout.strip():
                 lines = res.stdout.strip().splitlines()[:max_matches]
                 out = [f"Found {len(lines)} match(es) for pattern '{pattern}' (ripgrep accelerated):"]
@@ -451,7 +507,8 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
     for f in target_files:
         if not f.is_file():
             continue
-        if any(part in ignored_dirs for part in f.parts):
+        rel_parts = f.relative_to(p).parts if p.is_dir() else (f.name,)
+        if any(part in ignored_dirs for part in rel_parts):
             continue
         try:
             if f.stat().st_size > 1_500_000:
@@ -570,13 +627,25 @@ def tool_obsidian_write(title: str, content: str, mode: str = "append", folder: 
     Targets ~/ObsidianVault/{folder}/{title}.md. Preserves UTF-8 encoding and wikilinks.
     mode: 'append' (default) or 'overwrite'
     """
-    clean_title = title.strip()
+    raw_title = (title or "").strip()
+    raw_folder = (folder or "AI-Hafıza").strip()
+    if not raw_title or "\x00" in raw_title or "\x00" in raw_folder:
+        return "Error: Invalid Obsidian note title or folder."
+    if Path(raw_title).is_absolute() or Path(raw_folder).is_absolute():
+        return "Error: Absolute paths are not allowed in Obsidian vault title or folder."
+
+    clean_title = raw_title
     if not clean_title.endswith(".md"):
         clean_title += ".md"
 
-    vault_dir = Path.home() / "ObsidianVault" / folder
-    vault_dir.mkdir(parents=True, exist_ok=True)
-    target_file = vault_dir / clean_title
+    vault_root = (Path.home() / "ObsidianVault").resolve()
+    target_file = (vault_root / raw_folder / clean_title).resolve()
+    try:
+        target_file.relative_to(vault_root)
+    except ValueError:
+        return "Error: Access outside ObsidianVault is strictly blocked."
+
+    target_file.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         if mode == "append" and target_file.exists():
@@ -623,20 +692,6 @@ SUBAGENT_SCHEMAS = [
                 "properties": {
                     "path": {"type": "string", "description": "Directory path (default: '.')."}
                 }
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_command",
-            "description": "Execute a PowerShell command (inspection/search only).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "Command string to execute."}
-                },
-                "required": ["command"]
             }
         }
     },
@@ -970,6 +1025,24 @@ def execute_tool(
     agent: Optional[Any] = None
 ) -> str:
     """Dispatches a tool call by name with validated arguments."""
+    if not isinstance(arguments, dict):
+        return f"Error: Invalid arguments for tool '{name}'; expected an object."
+
+    required_str_args = {
+        "read_file": "path",
+        "write_file": "path",
+        "edit_file": "path",
+        "run_command": "command",
+        "search_files": "pattern",
+        "fetch_url": "url",
+        "obsidian_write": "title",
+    }
+    req_key = required_str_args.get(name)
+    if req_key is not None:
+        val = arguments.get(req_key)
+        if not isinstance(val, str) or not val.strip():
+            return f"Error: Tool '{name}' requires a non-empty string argument '{req_key}'."
+
     try:
         if name == "read_file":
             kwargs = {

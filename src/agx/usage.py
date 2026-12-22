@@ -3,6 +3,7 @@ import sys
 import json
 import time
 import shutil
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
@@ -41,6 +42,7 @@ console = Console(legacy_windows=False)
 class UsageTracker:
     def __init__(self):
         self.file_path = USAGE_FILE
+        self._lock = threading.Lock()
         self.data = self._load()
         self.session_metrics: Dict[str, Any] = {
             "turns": 0,
@@ -111,74 +113,83 @@ class UsageTracker:
 
         return default_data
 
-    def _save(self):
+    def _save_unlocked(self):
         try:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.file_path, "w", encoding="utf-8") as f:
+            tmp_path = self.file_path.with_name(f".{self.file_path.name}.{os.getpid()}.tmp")
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, indent=2)
+            os.replace(tmp_path, self.file_path)
         except Exception:
             pass
 
+    def _save(self):
+        with self._lock:
+            self._save_unlocked()
+
     def record_usage(self, provider: str, tokens: int):
-        self.data["total_requests"] += 1
-        self.data["total_tokens"] += tokens
-        if provider not in self.data["providers"]:
-            self.data["providers"][provider] = {"requests": 0, "tokens": 0}
-        self.data["providers"][provider]["requests"] += 1
-        self.data["providers"][provider]["tokens"] += tokens
+        with self._lock:
+            self.data["total_requests"] += 1
+            self.data["total_tokens"] += tokens
+            if provider not in self.data["providers"]:
+                self.data["providers"][provider] = {"requests": 0, "tokens": 0}
+            self.data["providers"][provider]["requests"] += 1
+            self.data["providers"][provider]["tokens"] += tokens
 
-        if provider == "nvidia":
-            if "nvidia_credits" not in self.data:
-                self.data["nvidia_credits"] = {
-                    "initial_credits": 1000,
-                    "used_credits": 0,
-                    "remaining_credits": 1000
-                }
-            self.data["nvidia_credits"]["used_credits"] += 1
-            init_c = self.data["nvidia_credits"].get("initial_credits", 1000)
-            self.data["nvidia_credits"]["remaining_credits"] = max(0, init_c - self.data["nvidia_credits"]["used_credits"])
+            if provider == "nvidia":
+                if "nvidia_credits" not in self.data:
+                    self.data["nvidia_credits"] = {
+                        "initial_credits": 1000,
+                        "used_credits": 0,
+                        "remaining_credits": 1000
+                    }
+                self.data["nvidia_credits"]["used_credits"] += 1
+                init_c = self.data["nvidia_credits"].get("initial_credits", 1000)
+                self.data["nvidia_credits"]["remaining_credits"] = max(0, init_c - self.data["nvidia_credits"]["used_credits"])
 
-        self._save()
+            self._save_unlocked()
 
     def record_turn_metrics(self, model_id: str, provider: str, prompt_tokens: int, completion_tokens: int, ttft_ms: float, tok_per_sec: float, duration_sec: float):
         self.record_usage(provider, prompt_tokens + completion_tokens)
-        self.session_metrics["turns"] += 1
-        self.session_metrics["prompt_tokens"] += prompt_tokens
-        self.session_metrics["completion_tokens"] += completion_tokens
-        self.session_metrics["ttft_samples"].append(ttft_ms)
-        self.session_metrics["speed_samples"].append(tok_per_sec)
-        self.session_metrics["last_turn"] = {
-            "model_id": model_id,
-            "provider": provider,
-            "ttft_ms": round(ttft_ms, 1),
-            "tok_per_sec": round(tok_per_sec, 1),
-            "duration_sec": round(duration_sec, 2),
-            "tokens": prompt_tokens + completion_tokens
-        }
+        with self._lock:
+            self.session_metrics["turns"] += 1
+            self.session_metrics["prompt_tokens"] += prompt_tokens
+            self.session_metrics["completion_tokens"] += completion_tokens
+            self.session_metrics["ttft_samples"].append(ttft_ms)
+            self.session_metrics["speed_samples"].append(tok_per_sec)
+            self.session_metrics["last_turn"] = {
+                "model_id": model_id,
+                "provider": provider,
+                "ttft_ms": round(ttft_ms, 1),
+                "tok_per_sec": round(tok_per_sec, 1),
+                "duration_sec": round(duration_sec, 2),
+                "tokens": prompt_tokens + completion_tokens
+            }
 
     def update_groq_headers(self, headers: Dict[str, str]):
         try:
-            rem_req = headers.get("x-ratelimit-remaining-requests")
-            lim_req = headers.get("x-ratelimit-limit-requests")
-            rem_tok = headers.get("x-ratelimit-remaining-tokens")
-            lim_tok = headers.get("x-ratelimit-limit-tokens")
-            rst_req = headers.get("x-ratelimit-reset-requests")
-            rst_tok = headers.get("x-ratelimit-reset-tokens")
+            with self._lock:
+                rem_req = headers.get("x-ratelimit-remaining-requests")
+                lim_req = headers.get("x-ratelimit-limit-requests")
+                rem_tok = headers.get("x-ratelimit-remaining-tokens")
+                lim_tok = headers.get("x-ratelimit-limit-tokens")
+                rst_req = headers.get("x-ratelimit-reset-requests")
+                rst_tok = headers.get("x-ratelimit-reset-tokens")
 
-            if rem_req is not None:
-                self.data["groq_rate_limits"]["remaining_requests"] = int(rem_req)
-            if lim_req is not None:
-                self.data["groq_rate_limits"]["limit_requests"] = int(lim_req)
-            if rem_tok is not None:
-                self.data["groq_rate_limits"]["remaining_tokens"] = int(rem_tok)
-            if lim_tok is not None:
-                self.data["groq_rate_limits"]["limit_tokens"] = int(lim_tok)
-            if rst_req is not None:
-                self.data["groq_rate_limits"]["reset_requests"] = str(rst_req)
-            if rst_tok is not None:
-                self.data["groq_rate_limits"]["reset_tokens"] = str(rst_tok)
-            self.data["groq_rate_limits"]["last_updated"] = time.time()
-            self._save()
+                if rem_req is not None:
+                    self.data["groq_rate_limits"]["remaining_requests"] = int(rem_req)
+                if lim_req is not None:
+                    self.data["groq_rate_limits"]["limit_requests"] = int(lim_req)
+                if rem_tok is not None:
+                    self.data["groq_rate_limits"]["remaining_tokens"] = int(rem_tok)
+                if lim_tok is not None:
+                    self.data["groq_rate_limits"]["limit_tokens"] = int(lim_tok)
+                if rst_req is not None:
+                    self.data["groq_rate_limits"]["reset_requests"] = str(rst_req)
+                if rst_tok is not None:
+                    self.data["groq_rate_limits"]["reset_tokens"] = str(rst_tok)
+                self.data["groq_rate_limits"]["last_updated"] = time.time()
+                self._save_unlocked()
         except Exception:
             pass
 

@@ -64,7 +64,7 @@ class TestSelfHealingLoop(unittest.TestCase):
 
         result = run_test_loop(mock_agent, "npm test", max_iterations=2)
         self.assertFalse(result)
-        self.assertEqual(mock_subprocess.call_count, 2)
+        self.assertEqual(mock_subprocess.call_count, 3)  # 2 loop runs + 1 final verification run
         self.assertEqual(mock_agent.run_turn.call_count, 2)
 
 if __name__ == "__main__":

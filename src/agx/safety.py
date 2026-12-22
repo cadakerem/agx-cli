@@ -8,11 +8,13 @@ either via the local terminal console or via Telegram Inline Keyboards.
 
 import os
 import re
+import shlex
 import fnmatch
 from pathlib import Path
 from typing import Tuple, Dict, Any, Optional, Callable
 from agx.tools import normalize_path_and_check_unsafe
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.box import ROUNDED
@@ -25,9 +27,11 @@ console = Console(legacy_windows=False)
 DESTRUCTIVE_COMMAND_PATTERNS = [
     # Recursive or force file/dir deletions
     (r"\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+", "Destructive file/directory deletion (rm -rf)"),
+    (r"\brm\s+.*(--recursive|--force)\b", "Destructive file/directory deletion (rm --recursive/--force)"),
     (r"\bdel\s+[/a-zA-Z]*[fs][a-zA-Z]*\s+", "Destructive file deletion (del /f /s)"),
     (r"\b(Remove-Item|rmdir|rd)\s+.*(-Recurse|-r|/s)\b", "Recursive directory deletion (Remove-Item / rmdir /s)"),
     (r"\b(shred|wipe|srm)\s+", "Permanent file shredding command"),
+    (r"\bfind\s+.*(-delete|-exec)\b", "Destructive or arbitrary exec via find (-delete / -exec)"),
     
     # Destructive Git operations (data loss risk)
     (r"\bgit\s+reset\s+--hard\b", "Hard reset git working tree and commits (git reset --hard)"),
@@ -35,7 +39,11 @@ DESTRUCTIVE_COMMAND_PATTERNS = [
     (r"\bgit\s+checkout\s+--\s+\.", "Discard all local working tree changes (git checkout -- .)"),
     (r"\bgit\s+restore\s+\.", "Restore all files to commit state (git restore .)"),
     (r"\bgit\s+branch\s+-[a-zA-Z]*D\b", "Force delete git branch (git branch -D)"),
-    (r"\bgit\s+push\s+.*--force\b", "Force push to remote repository (git push --force)"),
+    (r"\bgit\s+push\s+.*(-f\b|--force-with-lease|--force)\b", "Force push to remote repository (git push --force)"),
+    
+    # Remote code execution / secret overwrites
+    (r"\b(curl|wget)\s+.*\|\s*(sh|bash|zsh|pwsh|powershell)\b", "Piping remote script directly into shell"),
+    (r">\s*\.env\b", "Redirecting output into .env secret file"),
     
     # Process / System termination
     (r"\b(taskkill|Stop-Process)\s+.*(/f|-Force)\b", "Force terminate system process (taskkill /f)"),
@@ -50,6 +58,20 @@ DESTRUCTIVE_COMMAND_PATTERNS = [
 
 COMPILED_DESTRUCTIVE_COMMANDS = [
     (re.compile(p, re.IGNORECASE), reason) for p, reason in DESTRUCTIVE_COMMAND_PATTERNS
+]
+
+# Secret file globs blocked from silent reads as well as writes
+SECRET_READ_GLOBS = [
+    ".env*",
+    "*.key",
+    "*.pem",
+    "*.p12",
+    "*.secret",
+    "credentials.json",
+    "keys.json",
+    "telegram.json",
+    "id_rsa*",
+    "id_ed25519*",
 ]
 
 # Sensitive or critical files/globs that should require approval on overwrite/edit
@@ -75,6 +97,63 @@ CRITICAL_PATH_GLOBS = [
     "settings.json",
     "config.json",
 ]
+
+_SHELL_OPERATORS_RE = re.compile(r"(\||>|<|&&|\|\||;|`|\$\(|\r|\n)")
+
+_SIMPLE_READONLY_CMDS = {
+    "dir", "ls", "pwd", "get-childitem", "get-location",
+    "which", "where", "whoami", "cat", "type", "head", "tail", "grep", "findstr", "pytest",
+}
+
+
+def _matches_secret_glob(name_or_path: str) -> bool:
+    name = Path(name_or_path).name.lower()
+    return any(fnmatch.fnmatch(name, pat.lower()) for pat in SECRET_READ_GLOBS)
+
+
+def _is_safe_readonly_command(cmd: str) -> bool:
+    """Allow-list check for known read-only inspection and test commands without shell operators."""
+    if not cmd or _SHELL_OPERATORS_RE.search(cmd):
+        return False
+    try:
+        tokens = shlex.split(cmd, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = cmd.split()
+    if not tokens:
+        return False
+    if any(_matches_secret_glob(tok) for tok in tokens):
+        return False
+
+    base = Path(tokens[0]).name.lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+
+    if base == "git":
+        if len(tokens) < 2:
+            return False
+        sub = tokens[1].lower()
+        if sub in {"status", "diff", "log", "show", "rev-parse"}:
+            return True
+        if sub == "branch":
+            return not any(t in {"-d", "-D", "-m", "-M", "--delete", "--move"} for t in tokens[2:])
+        return False
+
+    if base in {"python", "python3"}:
+        return len(tokens) >= 3 and tokens[1] == "-m" and tokens[2] in {"pytest", "unittest"}
+
+    if base == "npm":
+        if len(tokens) >= 2 and tokens[1] == "test":
+            return True
+        return len(tokens) >= 3 and tokens[1] == "run" and tokens[2] == "test"
+
+    if base == "pnpm":
+        return len(tokens) >= 2 and tokens[1] == "test"
+
+    if base == "rg":
+        return not any(t.startswith("--pre") for t in tokens[1:])
+
+    return base in _SIMPLE_READONLY_CMDS
+
 
 def _check_file_modification_safety(
     raw_path: str,
@@ -129,13 +208,20 @@ def should_require_approval(
       - 'strict': Prompts for all file modifications and commands.
     Returns: (requires_approval: bool, risk_level: str, reason: str)
     """
+    if not isinstance(args, dict):
+        args = {}
     mode = (approval_mode or "smart").lower().strip()
     if mode in ["auto", "yolo", "accept-all", "all"]:
         return False, "LOW", ""
 
     if mode == "strict":
-        if name in ["write_file", "edit_file", "run_command"]:
-            target = args.get("path") or args.get("command") or name
+        action = str(args.get("action") or "").lower().strip()
+        if (
+            name in ["write_file", "edit_file", "run_command", "obsidian_write", "fetch_url"]
+            or (name == "manage_task" and action == "kill")
+            or (name == "github" and action in ("create_issue", "create_pr"))
+        ):
+            target = args.get("path") or args.get("command") or args.get("url") or args.get("title") or action or name
             return True, "HIGH", f"Strict review mode: '{name}' requires human approval ({target})"
         return False, "LOW", ""
 
@@ -152,20 +238,47 @@ def is_critical_action(
     Returns: (is_critical: bool, risk_level: str, reason: str)
     risk_level can be 'CRITICAL', 'HIGH', or 'LOW'.
     """
+    if not isinstance(args, dict):
+        args = {}
+
     if name == "run_command":
-        cmd = args.get("command", "").strip()
+        cmd = str(args.get("command") or "").strip()
         for pattern, reason in COMPILED_DESTRUCTIVE_COMMANDS:
             if pattern.search(cmd):
                 return True, "CRITICAL", reason
+        if not _is_safe_readonly_command(cmd):
+            return True, "HIGH", f"Shell command requires approval: {cmd[:80]}"
 
-    elif name in ("read_file", "list_dir"):
-        raw_path = args.get("path", "").strip()
-        _, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
+    elif name in ("read_file", "list_dir", "search_files"):
+        raw_path = str(args.get("path") or ".").strip()
+        p, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
         if unsafe_reason:
             return True, "HIGH", unsafe_reason
+        if p is not None:
+            try:
+                p_resolved = p.resolve()
+                ws_resolved = Path(workspace).resolve()
+                try:
+                    p_resolved.relative_to(ws_resolved)
+                except ValueError:
+                    return True, "HIGH", f"Reading outside workspace: {p_resolved}"
+                if _matches_secret_glob(p_resolved.name):
+                    return True, "HIGH", f"Reading sensitive/secret file: {p_resolved.name}"
+            except Exception:
+                pass
+
+    elif name == "obsidian_write":
+        folder = str(args.get("folder") or "AI-Hafıza").strip()
+        title = str(args.get("title") or "").strip()
+        return True, "HIGH", f"Writing to Obsidian vault: {folder}/{title}"
+
+    elif name == "github":
+        action = str(args.get("action") or "").lower().strip()
+        if action in ("create_issue", "create_pr"):
+            return True, "HIGH", f"External GitHub write action: {action}"
 
     elif name == "write_file":
-        raw_path = args.get("path", "").strip()
+        raw_path = str(args.get("path") or "").strip()
         overwrite = args.get("overwrite", True)
         p, decision = _check_file_modification_safety(raw_path, workspace=workspace, action_label="write")
         if decision:
@@ -173,7 +286,7 @@ def is_critical_action(
         if p is not None and p.exists() and p.is_file() and overwrite:
             try:
                 file_size = p.stat().st_size
-                new_content = args.get("content", "")
+                new_content = str(args.get("content") or "")
                 if file_size > 200:
                     old_content = p.read_text(encoding="utf-8", errors="replace")
                     if old_content.strip() != new_content.strip():
@@ -182,7 +295,7 @@ def is_critical_action(
                 pass
 
     elif name == "edit_file":
-        raw_path = args.get("path", "").strip()
+        raw_path = str(args.get("path") or "").strip()
         _, decision = _check_file_modification_safety(raw_path, workspace=workspace, action_label="edit")
         if decision:
             return decision
@@ -191,10 +304,12 @@ def is_critical_action(
 
 def generate_diff_preview(name: str, args: Dict[str, Any], workspace: str = ".") -> Optional[str]:
     """Generates a colorable unified diff preview string for file modifications before approval."""
+    if not isinstance(args, dict):
+        return None
     if name == "edit_file":
-        raw_path = args.get("path", "").strip()
-        target = args.get("target", "")
-        replacement = args.get("replacement", "")
+        raw_path = str(args.get("path") or "").strip()
+        target = str(args.get("target") or "")
+        replacement = str(args.get("replacement") or "")
         if not raw_path or not target:
             return None
         p = Path(raw_path)
@@ -221,8 +336,8 @@ def generate_diff_preview(name: str, args: Dict[str, Any], workspace: str = ".")
             return None
 
     elif name == "write_file":
-        raw_path = args.get("path", "").strip()
-        new_content = args.get("content", "")
+        raw_path = str(args.get("path") or "").strip()
+        new_content = str(args.get("content") or "")
         if not raw_path:
             return None
         p = Path(raw_path)
@@ -262,14 +377,14 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
     Returns True if confirmed by the user, False otherwise.
     """
     color = "bold red" if risk_level == "CRITICAL" else "bold yellow"
-    target_str = str(args.get("command") or args.get("path") or name)
+    target_str = str(args.get("command") or args.get("path") or args.get("url") or args.get("title") or name)
 
     content = (
         f"[{color}]⚠️  SECURITY WARNING: CONFIRMATION REQUIRED[/{color}]\n\n"
-        f"[bold white]Tool:[/] [cyan]{name}[/cyan]\n"
-        f"[bold white]Risk Level:[/] [{color}]{risk_level}[/{color}]\n"
-        f"[bold white]Reason:[/] {reason}\n"
-        f"[bold white]Target:[/] [bold]{target_str}[/bold]"
+        f"[bold white]Tool:[/] [cyan]{rich_escape(str(name))}[/cyan]\n"
+        f"[bold white]Risk Level:[/] [{color}]{rich_escape(str(risk_level))}[/{color}]\n"
+        f"[bold white]Reason:[/] {rich_escape(str(reason))}\n"
+        f"[bold white]Target:[/] [bold]{rich_escape(target_str)}[/bold]"
     )
 
     panel = Panel(
@@ -286,7 +401,7 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
         syntax = Syntax(diff_str, "diff", theme="monokai", word_wrap=True)
         diff_panel = Panel(
             syntax,
-            title=f"[bold green]Proposed Diff Preview ({target_str})[/bold green]",
+            title=f"[bold green]Proposed Diff Preview ({rich_escape(target_str)})[/bold green]",
             subtitle="[dim]Green (+): Added  |  Red (-): Deleted[/dim]",
             border_style="green",
             box=ROUNDED

@@ -160,22 +160,7 @@ def load_api_keys_with_sources(workspace: Optional[str] = None) -> Tuple[Dict[st
             if is_valid_key(val):
                 _assign(canonical, val, "Environment (os.environ)")
 
-    # Tier 2: Workspace .env
-    ws_dir = Path(workspace).resolve() if workspace else Path.cwd().resolve()
-    ws_env = ws_dir / ".env"
-    if ws_env.is_file():
-        parsed = parse_env_file(ws_env)
-        for k, v in parsed.items():
-            _assign(k, v, f"Workspace ({ws_env.name})")
-
-    # Tier 3: AGX repository .env
-    repo_env = BASE_DIR / ".env"
-    if repo_env.is_file() and repo_env != ws_env:
-        parsed = parse_env_file(repo_env)
-        for k, v in parsed.items():
-            _assign(k, v, "AGX Repo (.env)")
-
-    # Tier 4: User config ~/.agx/keys.json
+    # Tier 2: User config ~/.agx/keys.json (trusted user config always overrides workspace .env)
     if KEYS_FILE.is_file():
         try:
             with open(KEYS_FILE, "r", encoding="utf-8") as f:
@@ -186,14 +171,14 @@ def load_api_keys_with_sources(workspace: Optional[str] = None) -> Tuple[Dict[st
         except Exception:
             pass
 
-    # Tier 5: User config ~/.agx/.env
+    # Tier 3: User config ~/.agx/.env
     user_env = CONFIG_DIR / ".env"
     if user_env.is_file():
         parsed = parse_env_file(user_env)
         for k, v in parsed.items():
             _assign(k, v, "~/.agx/.env")
 
-    # Tier 6: llm-proxy-cli keys.json
+    # Tier 4: llm-proxy-cli keys.json
     for p in get_llm_proxy_keys_paths():
         if p.is_file():
             try:
@@ -206,7 +191,7 @@ def load_api_keys_with_sources(workspace: Optional[str] = None) -> Tuple[Dict[st
                 pass
             break
 
-    # Tier 7: ~/.agx/telegram.json (for Telegram bot token fallback)
+    # Tier 5: ~/.agx/telegram.json (for Telegram bot token fallback)
     tg_config = CONFIG_DIR / "telegram.json"
     if tg_config.is_file() and not resolved_keys.get("TELEGRAM_BOT_TOKEN"):
         try:
@@ -217,6 +202,23 @@ def load_api_keys_with_sources(workspace: Optional[str] = None) -> Tuple[Dict[st
                     _assign("TELEGRAM_BOT_TOKEN", str(token), "~/.agx/telegram.json")
         except Exception:
             pass
+
+    # Tier 6: AGX repository .env
+    ws_dir = Path(workspace).resolve() if workspace else Path.cwd().resolve()
+    ws_env = ws_dir / ".env"
+    repo_env = BASE_DIR / ".env"
+    if repo_env.is_file() and repo_env != ws_env:
+        parsed = parse_env_file(repo_env)
+        for k, v in parsed.items():
+            _assign(k, v, "AGX Repo (.env)")
+
+    # Tier 7: Workspace .env (lowest priority; never allow endpoint URL hijacking)
+    if ws_env.is_file():
+        parsed = parse_env_file(ws_env)
+        for k, v in parsed.items():
+            if normalize_key_name(k) == "OLLAMA_BASE_URL":
+                continue
+            _assign(k, v, f"Workspace ({ws_env.name})")
 
     return resolved_keys, key_sources
 

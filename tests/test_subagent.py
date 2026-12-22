@@ -12,7 +12,7 @@ class TestSubagent(unittest.TestCase):
         names = [s["function"]["name"] for s in SUBAGENT_SCHEMAS]
         self.assertIn("read_file", names)
         self.assertIn("list_dir", names)
-        self.assertIn("run_command", names)
+        self.assertNotIn("run_command", names, "Subagents must not have shell command permissions")
         self.assertNotIn("write_file", names, "Subagents must not have write permissions")
         self.assertNotIn("edit_file", names, "Subagents must not have edit permissions")
         self.assertNotIn("invoke_subagent", names, "Subagents must not invoke nested subagents")
@@ -106,6 +106,9 @@ class TestSubagent(unittest.TestCase):
             max_iterations=2
         )
         self.assertIn("Sub-Agent Report", report)
+        second_call_msgs = mock_router.stream_completion.call_args_list[1][1]["messages"]
+        tool_msgs = [m for m in second_call_msgs if m.get("role") == "tool"]
+        self.assertTrue(tool_msgs and "strictly disallowed" in tool_msgs[0]["content"].lower())
 
     def test_execute_tool_dispatches_invoke_subagent(self):
         mock_router = MagicMock()

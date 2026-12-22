@@ -10,6 +10,7 @@ import os
 import sys
 import json
 import time
+import queue
 import shlex
 import pathlib
 import threading
@@ -258,6 +259,8 @@ class TelegramRemoteBridge:
         self.client = TelegramClient(bot_token)
         self.stop_requested = threading.Event()
         self.worker_thread: Optional[threading.Thread] = None
+        self._task_queue: queue.Queue = queue.Queue()
+        self._task_worker_thread: Optional[threading.Thread] = None
         self.bot_info: Dict[str, Any] = {}
         self._pending_approvals: Dict[str, Dict[str, Any]] = {}
         self.tts_voice: str = "tr-TR-AhmetNeural"
@@ -283,6 +286,8 @@ class TelegramRemoteBridge:
         primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
 
         self.stop_requested.clear()
+        self._task_worker_thread = threading.Thread(target=self._task_worker_loop, daemon=True, name="AGX-TelegramWorker")
+        self._task_worker_thread.start()
         self.worker_thread = threading.Thread(target=self._run_loop, daemon=True, name="AGX-TelegramBridge")
         self.worker_thread.start()
 
@@ -332,11 +337,36 @@ class TelegramRemoteBridge:
             finally:
                 self.stop()
 
+    def _task_worker_loop(self):
+        """Executes incoming Telegram prompts/commands off the polling thread so approval callbacks never deadlock."""
+        while not self.stop_requested.is_set():
+            try:
+                task = self._task_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if task is None:
+                break
+            kind, chat_id, payload = task
+            try:
+                if kind == "voice":
+                    self._handle_voice(chat_id, payload)
+                elif kind == "message":
+                    self._handle_message(chat_id, payload)
+            except Exception as e:
+                console.print(f"[bold red]Telegram worker error:[/bold red] {e}")
+            finally:
+                self._task_queue.task_done()
+
     def _run_loop(self):
-        """Internal polling loop running on background thread."""
-        # Drop old pending updates
-        self.client.get_updates(offset=-1, timeout=0)
+        """Internal polling loop running on background thread (never blocks on agent turns or approvals)."""
+        # Drop old pending updates and advance offset so stale messages never replay
         last_offset: Optional[int] = None
+        try:
+            stale = self.client.get_updates(offset=-1, timeout=0)
+            if isinstance(stale, list) and stale:
+                last_offset = stale[-1]["update_id"] + 1
+        except Exception:
+            last_offset = None
 
         while not self.stop_requested.is_set():
             try:
@@ -380,28 +410,43 @@ class TelegramRemoteBridge:
                         continue
 
                     chat_id = msg.get("chat", {}).get("id")
-                    if chat_id not in self.allowed_chat_ids:
+                    from_id = (msg.get("from") or {}).get("id")
+                    is_authorized = (chat_id in self.allowed_chat_ids) and (from_id is None or from_id in self.allowed_chat_ids)
+                    if not is_authorized:
                         console.print(f"[bold red]⛔ Dropped unauthorized Telegram message from chat_id {chat_id}[/bold red]")
                         self.client.send_message(chat_id, "⛔ *Unauthorized*: This AGX instance is strictly private.")
                         continue
 
-                    # Handle voice message via Groq Whisper
+                    # Handle voice message via worker queue so polling never blocks
                     voice_obj = msg.get("voice") or msg.get("audio")
                     if voice_obj:
-                        self._handle_voice(chat_id, voice_obj)
+                        self._task_queue.put(("voice", chat_id, voice_obj))
                         continue
 
                     text = msg.get("text", "").strip()
                     if not text:
                         continue
 
-                    self._handle_message(chat_id, text)
+                    # Handle /stop, /cancel, /abort immediately on polling thread so active turns can be interrupted
+                    if text.lower().split(maxsplit=1)[0] in ("/stop", "/cancel", "/abort", "/detach", "/exit"):
+                        if getattr(self.agent, "is_busy", False):
+                            self.agent.is_interrupted = True
+                        self._handle_command(chat_id, text)
+                        continue
+
+                    self._task_queue.put(("message", chat_id, text))
             except Exception:
                 if not self.stop_requested.is_set():
                     time.sleep(1)
 
     def stop(self):
         self.stop_requested.set()
+        try:
+            self._task_queue.put_nowait(None)
+        except Exception:
+            pass
+        if self._task_worker_thread and self._task_worker_thread.is_alive():
+            self._task_worker_thread.join(timeout=1.0)
         primary_chat = self.allowed_chat_ids[0] if self.allowed_chat_ids else 0
         if primary_chat:
             try:
@@ -485,13 +530,22 @@ class TelegramRemoteBridge:
                 models_msg = "\n".join(lines)
                 self.client.send_message(chat_id, models_msg)
             else:
-                from agx.cli import parse_model_and_effort
-                target, effort = parse_model_and_effort(arg)
-                self.agent.router.set_model(target, effort=effort)
-                self.agent.last_resolved_model = target if target != "auto" else None
-                new_name = self.agent.get_model_display_name()
-                console.print(f"[cyan]● Remote Model Switch:[/cyan] {target} ({new_name})")
-                self.client.send_message(chat_id, f"✔ *Active model set to*: `{new_name}` (`{target}`)")
+                lock = getattr(self.agent, "turn_lock", None)
+                acquired = lock.acquire(blocking=False) if lock is not None else False
+                if lock is not None and not acquired:
+                    self.client.send_message(chat_id, "⏳ *Agent Busy*: Cannot switch model while a turn is running.")
+                    return
+                try:
+                    from agx.cli import parse_model_and_effort
+                    target, effort = parse_model_and_effort(arg)
+                    self.agent.router.set_model(target, effort=effort)
+                    self.agent.last_resolved_model = target if target != "auto" else None
+                    new_name = self.agent.get_model_display_name()
+                    console.print(f"[cyan]● Remote Model Switch:[/cyan] {target} ({new_name})")
+                    self.client.send_message(chat_id, f"✔ *Active model set to*: `{new_name}` (`{target}`)")
+                finally:
+                    if acquired:
+                        lock.release()
 
         elif raw_cmd == "/thought":
             thought = getattr(self.agent, "last_reasoning", "").strip()
@@ -606,6 +660,21 @@ class TelegramRemoteBridge:
 
         elif raw_cmd == "/git":
             git_args = shlex.split(arg) if arg else ["status", "-sb"]
+            sub = git_args[0].lower() if git_args else "status"
+            is_ro = sub in {"status", "diff", "log", "show", "rev-parse"} or (
+                sub == "branch" and not any(t in {"-d", "-D", "-m", "-M", "--delete", "--move"} for t in git_args[1:])
+            )
+            if not is_ro:
+                approved = self.request_approval(
+                    chat_id,
+                    "git",
+                    {"command": f"git {' '.join(git_args)}"},
+                    f"Non-read-only git subcommand: {sub}",
+                    risk_level="HIGH",
+                )
+                if not approved:
+                    self.client.send_message(chat_id, "✖ *Git command rejected.*")
+                    return
             try:
                 res = subprocess.run(
                     ["git", "-C", self.agent.workspace] + git_args,
@@ -621,18 +690,27 @@ class TelegramRemoteBridge:
                 self.client.send_message(chat_id, f"❌ Git execution error: `{e}`")
 
         elif raw_cmd in ["/compact", "/comp"]:
-            if len(self.agent.messages) <= 2:
-                self.client.send_message(chat_id, "ℹ️ Conversation history is too short to compact.")
-            else:
-                self.client.send_message(chat_id, "🗜️ *Compacting Conversation Context* via Groq LPU...")
-                old_tok, new_tok, pct = self.agent.compact()
-                self.client.send_message(
-                    chat_id,
-                    f"✔ *Context Compacted Successfully*\n\n"
-                    f"• Before: `{old_tok:,}` tokens\n"
-                    f"• After: `{new_tok:,}` tokens\n"
-                    f"• Saved: `~{pct:.0f}%` context window"
-                )
+            lock = getattr(self.agent, "turn_lock", None)
+            acquired = lock.acquire(blocking=False) if lock is not None else False
+            if lock is not None and not acquired:
+                self.client.send_message(chat_id, "⏳ *Agent Busy*: Cannot compact context while a turn is running.")
+                return
+            try:
+                if len(self.agent.messages) <= 2:
+                    self.client.send_message(chat_id, "ℹ️ Conversation history is too short to compact.")
+                else:
+                    self.client.send_message(chat_id, "🗜️ *Compacting Conversation Context* via Groq LPU...")
+                    old_tok, new_tok, pct = self.agent.compact()
+                    self.client.send_message(
+                        chat_id,
+                        f"✔ *Context Compacted Successfully*\n\n"
+                        f"• Before: `{old_tok:,}` tokens\n"
+                        f"• After: `{new_tok:,}` tokens\n"
+                        f"• Saved: `~{pct:.0f}%` context window"
+                    )
+            finally:
+                if acquired:
+                    lock.release()
 
         elif raw_cmd in ["/test-loop", "/loop", "/tdd"]:
             self.client.send_message(chat_id, f"🧪 *Starting Test-Loop* (`{arg or 'default tests'}`)...")
@@ -650,24 +728,34 @@ class TelegramRemoteBridge:
 
         elif raw_cmd in ["/approval", "/approvals", "/yolo", "/safe", "/permission"]:
             arg_lower = (arg or "").lower().strip()
-            if raw_cmd == "/yolo" or arg_lower in ["auto", "yolo", "all", "accept-all"]:
-                self.agent.approval_mode = "auto"
-                self.client.send_message(chat_id, "🟢 *Autonomous Mode (YOLO) Active*\nAll critical actions and file modifications will execute without confirmation.")
-            elif raw_cmd == "/safe" or arg_lower in ["smart", "safe", "default"]:
-                self.agent.approval_mode = "smart"
-                self.client.send_message(chat_id, "🟡 *Smart Security Mode (Safe) Active*\nConfirmation buttons will only be prompted for destructive commands and critical files.")
-            elif arg_lower in ["strict", "ask", "ask-all"]:
-                self.agent.approval_mode = "strict"
-                self.client.send_message(chat_id, "🔴 *Strict Review Mode Active*\nConfirmation buttons will be prompted for all file edits and commands.")
-            else:
-                curr = getattr(self.agent, "approval_mode", "smart")
-                self.client.send_message(
-                    chat_id,
-                    f"🛡️ *AGX Approval Mode*: `{curr.upper()}`\n\n"
-                    f"• `/yolo` or `/approval auto` – Autonomous execution\n"
-                    f"• `/safe` or `/approval smart` – Prompts on critical actions only\n"
-                    f"• `/approval strict` – Prompts on every action"
-                )
+            is_mutating = raw_cmd in ("/yolo", "/safe") or arg_lower in ("auto", "yolo", "all", "accept-all", "smart", "safe", "default", "strict", "ask", "ask-all")
+            lock = getattr(self.agent, "turn_lock", None) if is_mutating else None
+            acquired = lock.acquire(blocking=False) if lock is not None else False
+            if lock is not None and not acquired:
+                self.client.send_message(chat_id, "⏳ *Agent Busy*: Cannot change approval mode while a turn is running.")
+                return
+            try:
+                if raw_cmd == "/yolo" or arg_lower in ["auto", "yolo", "all", "accept-all"]:
+                    self.agent.approval_mode = "auto"
+                    self.client.send_message(chat_id, "🟢 *Autonomous Mode (YOLO) Active*\nAll critical actions and file modifications will execute without confirmation.")
+                elif raw_cmd == "/safe" or arg_lower in ["smart", "safe", "default"]:
+                    self.agent.approval_mode = "smart"
+                    self.client.send_message(chat_id, "🟡 *Smart Security Mode (Safe) Active*\nConfirmation buttons will only be prompted for destructive commands and critical files.")
+                elif arg_lower in ["strict", "ask", "ask-all"]:
+                    self.agent.approval_mode = "strict"
+                    self.client.send_message(chat_id, "🔴 *Strict Review Mode Active*\nConfirmation buttons will be prompted for all file edits and commands.")
+                else:
+                    curr = getattr(self.agent, "approval_mode", "smart")
+                    self.client.send_message(
+                        chat_id,
+                        f"🛡️ *AGX Approval Mode*: `{curr.upper()}`\n\n"
+                        f"• `/yolo` or `/approval auto` – Autonomous execution\n"
+                        f"• `/safe` or `/approval smart` – Prompts on critical actions only\n"
+                        f"• `/approval strict` – Prompts on every action"
+                    )
+            finally:
+                if acquired:
+                    lock.release()
 
         elif raw_cmd in ["/voice", "/tts", "/speaker"]:
             arg_lower = (arg or "").lower().strip()
@@ -887,7 +975,7 @@ class TelegramRemoteBridge:
         Synthesizes high-fidelity spoken audio using Microsoft Edge Neural TTS.
         Falls back to gTTS if Edge-TTS is temporarily unreachable.
         """
-        import asyncio, edge_tts, tempfile, re
+        import asyncio, tempfile, re
 
         clean = re.sub(r'```[\s\S]*?```', '', text)
         clean = re.sub(r'`[^`]*`', '', clean)
@@ -912,6 +1000,7 @@ class TelegramRemoteBridge:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
             tmp_path = f.name
         try:
+            import edge_tts
             comm = edge_tts.Communicate(spoken, target_voice)
             asyncio.run(comm.save(tmp_path))
             if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:

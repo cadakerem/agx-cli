@@ -12,8 +12,8 @@ Role: {role}
 Workspace: {workspace}
 
 Directives:
-1. You have strictly READ-ONLY tools: 'read_file', 'list_dir', 'search_files', 'run_command', 'search_web', 'fetch_url'.
-2. You CANNOT create, modify, or delete files. Any attempts to write or edit files will fail.
+1. You have strictly READ-ONLY tools: 'read_file', 'list_dir', 'search_files', 'search_web', 'fetch_url'.
+2. You CANNOT create, modify, delete files, or execute shell commands. Any attempts to write, edit, or run commands will fail.
 3. Your purpose is to investigate, locate information, regex search files, read logs, or search online documentation for the parent agent.
 4. Execute 1 to 3 targeted tool calls to gather the necessary facts, then synthesize a concise, structured final report.
 5. Do NOT repeat huge verbatim file dumps; distill the exact findings, file paths, line numbers, error traces, or logic relevant to the task.
@@ -46,6 +46,8 @@ def run_subagent(
 
     iteration = 0
     final_report = ""
+    last_used_model = "qwen/qwen3.8-27b"
+    subagent_model = "qwen/qwen3.8-27b"
     t0 = time.time()
 
     while iteration < max_iterations:
@@ -73,6 +75,8 @@ def run_subagent(
                 tools=SUBAGENT_SCHEMAS,
                 model_override=subagent_model
             )
+            if used_model:
+                last_used_model = used_model
         except Exception as e:
             logger.error(f"Sub-agent inference error on {role}: {e}")
             return f"Error: Sub-agent execution failed: {e}"
@@ -85,8 +89,9 @@ def run_subagent(
             assistant_msg["content"] = None
 
         if tool_calls:
-            assistant_msg["tool_calls"] = [
-                {
+            tc_entries = []
+            for tc in tool_calls:
+                entry = {
                     "id": tc["id"],
                     "type": "function",
                     "function": {
@@ -94,8 +99,10 @@ def run_subagent(
                         "arguments": json.dumps(tc["arguments"])
                     }
                 }
-                for tc in tool_calls
-            ]
+                if tc.get("extra_content") is not None:
+                    entry["extra_content"] = tc["extra_content"]
+                tc_entries.append(entry)
+            assistant_msg["tool_calls"] = tc_entries
             messages.append(assistant_msg)
 
             for tc in tool_calls:
@@ -128,27 +135,6 @@ def run_subagent(
                     if use_ws:
                         ld_kwargs["workspace"] = workspace
                     res = tool_list_dir(**ld_kwargs)
-                elif name == "run_command":
-                    cmd = (args.get("command") or "").strip()
-                    # Enforce strict read-only command sandbox for sub-agents
-                    from agx.safety import is_critical_action
-                    is_crit, risk, reason = is_critical_action("run_command", {"command": cmd}, workspace=workspace)
-                    
-                    # Pattern check for write/mutation commands
-                    import re
-                    is_mutation = bool(re.search(
-                        r"(>>?|[|]\s*(tee|out-file)|\b(rm|del|rmdir|rd|erase|Remove-Item|mv|move|Move-Item|ren|rename|Rename-Item|cp|copy|Copy-Item|Set-Content|Add-Content|New-Item|touch|mkdir|md|chmod|chown)\b|\bgit\s+(commit|push|reset|clean|checkout|restore|rebase|merge|branch\s+-[dD])\b)",
-                        cmd,
-                        re.IGNORECASE
-                    ))
-
-                    if is_crit or is_mutation:
-                        res = f"Error: Sub-agents are restricted to read-only/inspection tasks. Destructive or mutating command blocked: '{cmd}'"
-                    else:
-                        rc_kwargs = {"command": cmd}
-                        if use_ws:
-                            rc_kwargs["cwd"] = workspace
-                        res = tool_run_command(**rc_kwargs)
                 elif name == "search_web":
                     res = tool_search_web(query=args.get("query", ""), max_results=args.get("max_results", 5))
                 elif name == "fetch_url":
@@ -175,11 +161,37 @@ def run_subagent(
             messages.append(assistant_msg)
             break
 
+    if not final_report.strip() and messages and messages[-1].get("role") == "tool":
+        try:
+            messages.append({
+                "role": "user",
+                "content": "Synthesize a concise final report from the tool outputs above."
+            })
+            synth_content, _, _, synth_model = router.stream_completion(
+                messages=messages,
+                tools=[],
+                model_override=subagent_model
+            )
+            if synth_model:
+                last_used_model = synth_model
+            if synth_content and synth_content.strip():
+                final_report = synth_content
+        except Exception as e:
+            logger.warning(f"Sub-agent final synthesis failed for {role}: {e}")
+
     elapsed = time.time() - t0
     if not final_report.strip():
         final_report = "Sub-agent completed investigation without producing a final text summary."
 
+    m_lower = (last_used_model or "").lower()
+    if "qwen" in m_lower:
+        model_label = "Qwen 27B"
+    elif "gemini" in m_lower:
+        model_label = "Gemini 3.8 Flash"
+    else:
+        model_label = last_used_model
+
     return (
-        f"### 🤖 Sub-Agent Report [{role} • Qwen 27B ({elapsed:.1f}s)]\n\n"
+        f"### 🤖 Sub-Agent Report [{role} • {model_label} ({elapsed:.1f}s)]\n\n"
         f"{final_report.strip()}"
     )

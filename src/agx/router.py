@@ -94,6 +94,16 @@ def classify_intent(prompt: str) -> Tuple[str, str]:
 class RouterError(Exception):
     pass
 
+def _compute_max_tokens(provider: str, est_input_tokens: int) -> int:
+    """Computes safe max_tokens respecting provider TPM limits."""
+    if provider == "groq":
+        return max(512, min(2048, 7500 - est_input_tokens))
+    return 8192
+
+
+_ALLOWED_MSG_KEYS = {"role", "content", "name", "tool_calls", "tool_call_id"}
+
+
 def _close_stream_if_cancelled(stream: Any, should_cancel: Optional[Callable[[], bool]]) -> bool:
     if should_cancel and should_cancel():
         if hasattr(stream, "close"):
@@ -264,24 +274,8 @@ class LLMRouter:
             primary_model = self.current_model
             if on_route_selected:
                 on_route_selected(primary_model, f"Manual Pin ({primary_model})")
+            # Respect explicit user pin: never silently fall back to cloud/other models
             candidate_models = [primary_model]
-
-            # Credit Protection for Manual Pin:
-            # If the user pinned a non-Nvidia model, NEVER silently fall back to paid Nvidia NIM evaluation credits!
-            primary_provider = self.get_provider_for_model(primary_model)
-            if primary_provider != "nvidia":
-                free_fallbacks = [
-                    "openai/gpt-oss-120b",
-                    "qwen/qwen3.8-27b",
-                    "gemini/gemini-3.8-flash"
-                ]
-                for fb in free_fallbacks:
-                    if fb not in candidate_models:
-                        candidate_models.append(fb)
-            else:
-                for m in VERIFIED_CODING_MODELS:
-                    if m["id"] not in candidate_models:
-                        candidate_models.append(m["id"])
 
         last_error = None
         last_failure_reason: Optional[str] = None
@@ -300,6 +294,7 @@ class LLMRouter:
                 on_route_selected(model_id, f"Fallback from {primary_model}{reason_suffix}")
 
             logger.info(f"Attempting inference with: {model_id} via {provider}")
+            emitted_content = False
             try:
                 full_content = ""
                 full_reasoning = ""
@@ -325,16 +320,29 @@ class LLMRouter:
 
                 clean_messages = []
                 for m in messages:
-                    cm = dict(m)
+                    cm = {k: v for k, v in m.items() if k in _ALLOWED_MSG_KEYS}
                     if "content" in cm and isinstance(cm["content"], str):
                         cm["content"] = sanitize_surrogates(cm["content"])
+                    if "tool_calls" in cm and isinstance(cm["tool_calls"], list):
+                        sanitized_tcs = []
+                        for tc in cm["tool_calls"]:
+                            if not isinstance(tc, dict):
+                                continue
+                            tc_copy = dict(tc)
+                            if provider != "gemini":
+                                tc_copy.pop("extra_content", None)
+                            sanitized_tcs.append(tc_copy)
+                        cm["tool_calls"] = sanitized_tcs
                     clean_messages.append(cm)
+
+                est_input_chars = sum(len(str(m.get("content", "") or "")) for m in clean_messages)
+                est_input_tokens = (est_input_chars // 4) + tools_tokens
 
                 kwargs = {
                     "model": api_model,
                     "messages": clean_messages,
                     "temperature": 0.2,
-                    "max_tokens": 8192,
+                    "max_tokens": _compute_max_tokens(provider, est_input_tokens),
                     "stream": True
                 }
                 if provider == "gemini":
@@ -378,22 +386,31 @@ class LLMRouter:
                     if delta.content:
                         full_content += delta.content
                         if on_content:
+                            emitted_content = True
                             on_content(delta.content)
 
                     if delta.tool_calls:
                         for tc_chunk in delta.tool_calls:
                             idx = tc_chunk.index
+                            extra_content = getattr(tc_chunk, "extra_content", None)
+                            if extra_content is None:
+                                model_extra = getattr(tc_chunk, "model_extra", None)
+                                if isinstance(model_extra, dict):
+                                    extra_content = model_extra.get("extra_content")
                             if idx not in tool_calls_map:
                                 tool_calls_map[idx] = {
                                     "id": tc_chunk.id or f"call_{idx}",
                                     "name": tc_chunk.function.name if tc_chunk.function else "",
-                                    "arguments": ""
+                                    "arguments": "",
+                                    "extra_content": extra_content,
                                 }
                             else:
                                 if tc_chunk.id:
                                     tool_calls_map[idx]["id"] = tc_chunk.id
                                 if tc_chunk.function and tc_chunk.function.name:
                                     tool_calls_map[idx]["name"] = tc_chunk.function.name
+                                if extra_content is not None:
+                                    tool_calls_map[idx]["extra_content"] = extra_content
 
                             if tc_chunk.function and tc_chunk.function.arguments:
                                 tool_calls_map[idx]["arguments"] += tc_chunk.function.arguments
@@ -416,11 +433,14 @@ class LLMRouter:
                             args = json.loads(item["arguments"]) if item["arguments"] else {}
                         except Exception:
                             args = {"raw_arguments": item["arguments"]}
-                        final_tool_calls.append({
+                        tc_obj = {
                             "id": item["id"],
                             "name": item["name"],
                             "arguments": args
-                        })
+                        }
+                        if item.get("extra_content") is not None:
+                            tc_obj["extra_content"] = item["extra_content"]
+                        final_tool_calls.append(tc_obj)
 
                 t_end = time.time()
                 ttft_ms = max(1.0, ((t_first_token or t_end) - t_start) * 1000.0)
@@ -449,6 +469,8 @@ class LLMRouter:
                 last_error = e
                 err_str = str(e).lower()
                 logger.error(f"Inference failed on {model_id} ({provider}): {e}")
+                if emitted_content:
+                    raise RouterError(f"Stream interrupted mid-response on {model_id}: {e}")
 
                 if "429" in err_str or "rate limit" in err_str or "quota" in err_str or "tokens per minute" in err_str:
                     reason = f"Rate limit (429) on {provider}"

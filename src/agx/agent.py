@@ -362,14 +362,15 @@ Active Workspace: {self.workspace}
         ]
 
     def save_session(self):
-        """Persists all messages of the current session to JSONL files."""
+        """Persists all messages of the current session atomically to JSONL files."""
         try:
-            with open(self.session_file, "w", encoding="utf-8") as f:
-                for m in self.messages:
-                    f.write(json.dumps(m, ensure_ascii=False) + "\n")
-            with open(LATEST_SESSION_FILE, "w", encoding="utf-8") as f:
-                for m in self.messages:
-                    f.write(json.dumps(m, ensure_ascii=False) + "\n")
+            payload = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in self.messages)
+            for dest in (self.session_file, LATEST_SESSION_FILE):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp_path, dest)
         except Exception:
             pass
 
@@ -611,7 +612,7 @@ Active Workspace: {self.workspace}
     def add_user_message(self, text: str) -> List[str]:
         text = sanitize_surrogates(text)
         q = text.lower()
-        if any(any(kw in q for kw in kws) for kws in KEYWORD_TRIGGERS.values()):
+        if any(any(re.search(rf"\b{re.escape(kw)}\b", q) for kw in kws) for kws in KEYWORD_TRIGGERS.values()):
             if self.messages and self.messages[0].get("role") == "system":
                 self.messages[0]["content"] = self.build_system_prompt(force_refresh=True, query=text)
 
@@ -629,7 +630,7 @@ Active Workspace: {self.workspace}
         return attached_files
 
     def get_estimated_tokens(self) -> int:
-        """Estimates total token footprint of the current conversation history."""
+        """Estimates total token footprint of the current conversation history including tool schemas."""
         total_chars = 0
         for m in self.messages:
             content = m.get("content") or ""
@@ -638,7 +639,7 @@ Active Workspace: {self.workspace}
                 fn = tc.get("function", {})
                 total_chars += len(fn.get("name", ""))
                 total_chars += len(str(fn.get("arguments", "")))
-        return total_chars // 4
+        return (total_chars + len(json.dumps(TOOL_SCHEMAS))) // 4
 
     def should_auto_compact(self, token_threshold: int = 8000, min_messages: int = 8) -> bool:
         """
@@ -861,8 +862,9 @@ Active Workspace: {self.workspace}
                     assistant_msg["reasoning"] = reasoning
 
                 if tool_calls:
-                    assistant_msg["tool_calls"] = [
-                        {
+                    tc_entries = []
+                    for tc in tool_calls:
+                        entry = {
                             "id": tc["id"],
                             "type": "function",
                             "function": {
@@ -870,74 +872,95 @@ Active Workspace: {self.workspace}
                                 "arguments": json.dumps(tc["arguments"])
                             }
                         }
-                        for tc in tool_calls
-                    ]
+                        if tc.get("extra_content") is not None:
+                            entry["extra_content"] = tc["extra_content"]
+                        tc_entries.append(entry)
+                    assistant_msg["tool_calls"] = tc_entries
                     self.messages.append(assistant_msg)
 
-                    # Execute each tool
+                    # Execute each tool; guarantee every tool_call_id receives a tool result even on exception/interrupt
                     cancelled_mid_tools = False
-                    for idx, tc in enumerate(tool_calls):
-                        if getattr(self, "is_interrupted", False):
-                            for rem_tc in tool_calls[idx:]:
+                    processed_ids = set()
+                    try:
+                        for idx, tc in enumerate(tool_calls):
+                            if getattr(self, "is_interrupted", False):
+                                for rem_tc in tool_calls[idx:]:
+                                    if rem_tc["id"] not in processed_ids:
+                                        self.messages.append({
+                                            "role": "tool",
+                                            "tool_call_id": rem_tc["id"],
+                                            "name": rem_tc["name"],
+                                            "content": "⚠️ Turn cancelled by user before executing this tool."
+                                        })
+                                        processed_ids.add(rem_tc["id"])
+                                self.is_interrupted = False
+                                final_answer = "(Turn cancelled by user)"
+                                cancelled_mid_tools = True
+                                break
+
+                            name = tc["name"]
+                            args = tc["arguments"]
+                            call_id = tc["id"]
+
+                            # Human-in-the-Loop Safety Check for Destructive / Critical Actions
+                            is_critical, risk_level, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
+                            if is_critical:
+                                c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl, workspace=self.workspace))
+                                approved = c_handler(name, args, reason, risk_level)
+                                if not approved:
+                                    cancel_msg = f"⚠️ SAFETY CANCELLED: This critical action was rejected or cancelled by the user ('{reason}'). The action was strictly NOT executed."
+                                    if on_tool_finish:
+                                        on_tool_finish(name, cancel_msg)
+                                    self.messages.append({
+                                        "role": "tool",
+                                        "tool_call_id": call_id,
+                                        "name": name,
+                                        "content": cancel_msg
+                                    })
+                                    processed_ids.add(call_id)
+                                    continue
+
+                            if on_tool_start:
+                                on_tool_start(name, args)
+
+                            result = execute_tool(
+                                name,
+                                args,
+                                router=self.router,
+                                workspace=self.workspace,
+                                agent=self
+                            )
+
+                            if on_tool_finish:
+                                on_tool_finish(name, result)
+
+                            # Append tool result to messages
+                            self.messages.append({
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "name": name,
+                                "content": str(result)
+                            })
+                            processed_ids.add(call_id)
+                    finally:
+                        for rem_tc in tool_calls:
+                            if rem_tc["id"] not in processed_ids:
                                 self.messages.append({
                                     "role": "tool",
                                     "tool_call_id": rem_tc["id"],
                                     "name": rem_tc["name"],
-                                    "content": "⚠️ Turn cancelled by user before executing this tool."
+                                    "content": "⚠️ Tool execution aborted before completion."
                                 })
-                            self.is_interrupted = False
-                            final_answer = "(Turn cancelled by user)"
-                            cancelled_mid_tools = True
-                            break
-
-                        name = tc["name"]
-                        args = tc["arguments"]
-                        call_id = tc["id"]
-
-                        # Human-in-the-Loop Safety Check for Destructive / Critical Actions
-                        is_critical, risk_level, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
-                        if is_critical:
-                            c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl, workspace=self.workspace))
-                            approved = c_handler(name, args, reason, risk_level)
-                            if not approved:
-                                cancel_msg = f"⚠️ SAFETY CANCELLED: This critical action was rejected or cancelled by the user ('{reason}'). The action was strictly NOT executed."
-                                if on_tool_finish:
-                                    on_tool_finish(name, cancel_msg)
-                                self.messages.append({
-                                    "role": "tool",
-                                    "tool_call_id": call_id,
-                                    "name": name,
-                                    "content": cancel_msg
-                                })
-                                continue
-
-                        if on_tool_start:
-                            on_tool_start(name, args)
-
-                        result = execute_tool(
-                            name,
-                            args,
-                            router=self.router,
-                            workspace=self.workspace,
-                            agent=self
-                        )
-
-                        if on_tool_finish:
-                            on_tool_finish(name, result)
-
-                        # Append tool result to messages
-                        self.messages.append({
-                            "role": "tool",
-                            "tool_call_id": call_id,
-                            "name": name,
-                            "content": str(result)
-                        })
+                                processed_ids.add(rem_tc["id"])
 
                     if cancelled_mid_tools:
                         break
                 else:
                     self.messages.append(assistant_msg)
                     break
+            else:
+                if not final_answer:
+                    final_answer = "⚠️ Reached maximum tool iterations without a final response."
         finally:
             self.is_interrupted = False
 

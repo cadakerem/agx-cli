@@ -57,13 +57,15 @@ class TestWebTools(unittest.TestCase):
         self.assertIn("FastAPI framework, high performance", res)
         self.assertIn("[GitHub - tiangolo/fastapi](https://github.com/tiangolo/fastapi)", res)
 
-    @patch("urllib.request.urlopen")
-    def test_fetch_url_sanitization(self, mock_urlopen):
+    @patch("urllib.request.build_opener")
+    def test_fetch_url_sanitization(self, mock_build_opener):
         mock_resp = MagicMock()
         mock_resp.read.return_value = MOCK_PAGE_HTML.encode("utf-8")
         mock_resp.headers = {"Content-Type": "text/html; charset=utf-8"}
         mock_resp.__enter__.return_value = mock_resp
-        mock_urlopen.return_value = mock_resp
+        mock_opener = MagicMock()
+        mock_opener.open.return_value = mock_resp
+        mock_build_opener.return_value = mock_opener
 
         res = tool_fetch_url("https://fastapi.tiangolo.com/websockets")
         # Ensure boilerplate stripped

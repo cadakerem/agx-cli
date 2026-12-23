@@ -184,6 +184,25 @@ def _format_call_result(result: Any) -> str:
     return _truncate_output(out)
 
 
+def _resolve_windows_cmd(name: str, path_env: str) -> str:
+    """Resolves a Windows executable strictly from absolute PATH entries (never searches CWD/workspace)."""
+    if os.path.isabs(name):
+        return name
+    if os.path.dirname(name):
+        raise ValueError(f"Relative MCP command path is not allowed: {name}")
+    exts = [""] if os.path.splitext(name)[1] else [
+        e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e
+    ]
+    for d in (path_env or "").split(os.pathsep):
+        if not d or not os.path.isabs(d):
+            continue
+        for ext in exts:
+            candidate = os.path.join(d, name + ext)
+            if os.path.isfile(candidate):
+                return candidate
+    raise FileNotFoundError(f"MCP command not found on absolute PATH: {name}")
+
+
 class MCPStdioClient:
     """Minimal newline-delimited JSON-RPC 2.0 client over stdio for a single MCP server."""
 
@@ -218,9 +237,7 @@ class MCPStdioClient:
         minimal_env = _build_minimal_env(self.extra_env)
         cmd = list(self.command)
         if os.name == "nt":
-            resolved_bin = shutil.which(cmd[0], path=minimal_env.get("PATH"))
-            if resolved_bin:
-                cmd[0] = resolved_bin
+            cmd[0] = _resolve_windows_cmd(cmd[0], minimal_env.get("PATH", ""))
         MCP_WORKDIR.mkdir(parents=True, exist_ok=True)
         popen_kwargs: Dict[str, Any] = {
             "stdin": subprocess.PIPE,
@@ -326,9 +343,9 @@ class MCPStdioClient:
     @staticmethod
     def _modern_meta() -> Dict[str, Any]:
         return {
-            "protocolVersion": "2026-07-28",
-            "clientInfo": {"name": "agx-cli", "version": __version__},
-            "clientCapabilities": {},
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "agx-cli", "version": __version__},
+            "io.modelcontextprotocol/clientCapabilities": {},
         }
 
     def connect(self, timeout: float = 15.0) -> List[Dict[str, Any]]:

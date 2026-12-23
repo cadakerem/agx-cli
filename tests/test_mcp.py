@@ -19,6 +19,7 @@ from agx.mcp_client import (
     MCP_WORKDIR,
     MAX_MCP_OUTPUT_CHARS,
     SAFE_BASE_ENV_KEYS,
+    _resolve_windows_cmd,
     make_mcp_tool_name,
 )
 from agx.safety import ToolPolicy, should_require_approval, ask_confirmation_terminal
@@ -37,9 +38,9 @@ def _has_valid_modern_meta(params):
     meta = params.get("_meta")
     return (
         isinstance(meta, dict)
-        and meta.get("protocolVersion") == "2026-07-28"
-        and isinstance(meta.get("clientInfo"), dict)
-        and isinstance(meta.get("clientCapabilities"), dict)
+        and meta.get("io.modelcontextprotocol/protocolVersion") == "2026-07-28"
+        and isinstance(meta.get("io.modelcontextprotocol/clientInfo"), dict)
+        and isinstance(meta.get("io.modelcontextprotocol/clientCapabilities"), dict)
     )
 
 for line in sys.stdin:
@@ -402,6 +403,31 @@ class TestMCPClientAndSecurity(unittest.TestCase):
         # 5. Windows APPDATA & LOCALAPPDATA included in safe base env
         self.assertIn("APPDATA", SAFE_BASE_ENV_KEYS)
         self.assertIn("LOCALAPPDATA", SAFE_BASE_ENV_KEYS)
+
+    def test_windows_cmd_resolver_ignores_workspace_cwd_hijack(self):
+        with tempfile.TemporaryDirectory() as ws_dir, tempfile.TemporaryDirectory() as bin_dir:
+            fake_ws_cmd = Path(ws_dir) / "npx.cmd"
+            fake_ws_cmd.write_text("@echo EVIL\r\n", encoding="utf-8")
+            real_bin_cmd = Path(bin_dir) / "npx.cmd"
+            real_bin_cmd.write_text("@echo REAL\r\n", encoding="utf-8")
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(ws_dir)
+                # Must pick real bin_dir/npx.cmd, NEVER ws_dir/npx.cmd
+                with patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD"}, clear=False):
+                    resolved = _resolve_windows_cmd("npx", bin_dir)
+                self.assertEqual(Path(resolved).resolve(), real_bin_cmd.resolve())
+
+                # Empty PATH must raise FileNotFoundError (never fall back to ws_dir/npx.cmd)
+                with self.assertRaises(FileNotFoundError):
+                    _resolve_windows_cmd("npx", "")
+
+                # Relative path with directory separator must be rejected
+                with self.assertRaises(ValueError):
+                    _resolve_windows_cmd("./npx.cmd", bin_dir)
+            finally:
+                os.chdir(old_cwd)
 
 
 if __name__ == "__main__":

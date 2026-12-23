@@ -1153,6 +1153,9 @@ def execute_tool(
             return f"Error: Tool '{name}' requires a non-empty string argument '{req_key}'."
 
     try:
+        if isinstance(name, str) and name.startswith("mcp__"):
+            from agx.mcp_client import MCP_MANAGER
+            return MCP_MANAGER.call_tool(name, arguments)
         if name == "read_file":
             kwargs = {
                 "path": arguments.get("path"),

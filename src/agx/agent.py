@@ -838,10 +838,15 @@ Active Workspace: {self.workspace}
                 if on_thinking_start:
                     on_thinking_start()
 
-                # Call LLM through Router
+                # Call LLM through Router (attach allowlisted MCP schemas only when configured & trusted)
+                try:
+                    from agx.mcp_client import MCP_MANAGER
+                    active_tools = TOOL_SCHEMAS + MCP_MANAGER.get_openai_tool_schemas()
+                except Exception:
+                    active_tools = TOOL_SCHEMAS
                 content, reasoning, tool_calls, resolved_model = self.router.stream_completion(
                     messages=self.messages,
-                    tools=TOOL_SCHEMAS,
+                    tools=active_tools,
                     on_content=on_content,
                     on_reasoning=on_reasoning,
                     on_route_selected=handle_route,
@@ -914,9 +919,23 @@ Active Workspace: {self.workspace}
                             args = tc["arguments"]
                             call_id = tc["id"]
 
-                            # Human-in-the-Loop Safety Check for Destructive / Critical Actions
-                            is_critical, risk_level, reason = should_require_approval(name, args, approval_mode=self.approval_mode, workspace=self.workspace)
-                            if is_critical:
+                            # Unified runtime ToolPolicy check (hard denies + HITL confirmations)
+                            from agx.safety import ToolPolicy
+                            policy = ToolPolicy(role="main", workspace=self.workspace, approval_mode=self.approval_mode)
+                            decision, risk_level, reason = policy.check(name, args)
+                            if decision == "deny":
+                                deny_msg = f"Error: {reason}"
+                                if on_tool_finish:
+                                    on_tool_finish(name, deny_msg)
+                                self.messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "name": name,
+                                    "content": deny_msg
+                                })
+                                processed_ids.add(call_id)
+                                continue
+                            if decision == "approve":
                                 c_handler = confirmation_handler or (lambda n, a, r, rl: ask_confirmation_terminal(n, a, r, risk_level=rl, workspace=self.workspace))
                                 approved = c_handler(name, args, reason, risk_level)
                                 if not approved:
@@ -931,6 +950,12 @@ Active Workspace: {self.workspace}
                                     })
                                     processed_ids.add(call_id)
                                     continue
+                                if isinstance(name, str) and name.startswith("mcp__"):
+                                    try:
+                                        from agx.mcp_client import MCP_MANAGER
+                                        MCP_MANAGER.record_tool_approved(name)
+                                    except Exception:
+                                        pass
 
                             if on_tool_start:
                                 on_tool_start(name, args)

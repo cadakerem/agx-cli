@@ -3,7 +3,7 @@
 A multi-provider terminal coding agent with smart model routing, interactive diff approvals, background task management, and an optional Telegram remote bridge.
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-199%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-207%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
@@ -38,7 +38,7 @@ agx-cli/
 │   ├── ui.py           # Terminal rendering, banners & interactive pickers
 │   ├── pacer.py        # Markdown streaming & syntax highlighting
 │   └── symlinks.py     # Dynamic skill & rules loader
-├── tests/              # 199 unit tests
+├── tests/              # 207 unit tests
 ├── install.sh          # Linux / macOS installer
 ├── install.ps1         # Windows PowerShell installer
 ├── pyproject.toml
@@ -149,6 +149,7 @@ agx --remote                        # Start with Telegram bridge active
 | `/compact` | `/comp` | Compress conversation history |
 | `/keys` | `/apikeys` | Show configured API keys (masked) |
 | `/key <prov> <val>` | | Save an API key to `~/.agx/keys.json` |
+| `/mcp [trust\|reload]` | | Inspect, trust, or reload user-level stdio MCP servers |
 | `/git [cmd]` | `/g` | Run local git commands (`status`, `diff`, `log`) |
 | `/github [cmd]` | `/gh` | List/view GitHub issues and PRs via `gh` CLI |
 | `/queue` | `/q` | Show pending queued prompts |
@@ -160,6 +161,28 @@ agx --remote                        # Start with Telegram bridge active
 | `/exit` | `/quit` | Exit AGX (double `Ctrl+C` also exits safely) |
 
 ---
+
+## MCP Servers (stdio)
+
+AGX supports external **Model Context Protocol (MCP)** stdio servers configured strictly at user level in `~/.agx/mcp_config.json` (never loaded from workspace repositories):
+
+```json
+{
+  "servers": {
+    "demo": {
+      "command": ["python", "-u", "/path/to/server.py"],
+      "env": {},
+      "tools": ["ping"],
+      "auto_approve_tools": [],
+      "timeout": 30
+    }
+  }
+}
+```
+
+Run `/mcp trust` after creating or editing `~/.agx/mcp_config.json` to approve its SHA-256 hash. Use `/mcp` to inspect status and `/mcp reload` to reload. Only tools explicitly listed in `tools` are exposed (default empty to preserve free-tier token budgets).
+
+> **Security boundary:** `do_not_touch` rules and local-only model locks do **not** sandbox external MCP server processes — an MCP server can write files or make network calls on its own. AGX never passes cloud API keys into MCP subprocess environments, never trusts `readOnlyHint` annotations, prompts even in `auto` mode unless explicitly listed in `auto_approve_tools`, and forces re-approval if a tool's description or schema hash changes.
 
 ## Running Tests
 

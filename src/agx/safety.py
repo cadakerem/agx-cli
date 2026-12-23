@@ -517,6 +517,19 @@ class ToolPolicy:
         if allowed is not None and name not in allowed:
             return ("deny", "HIGH", f"Tool '{name}' is strictly disallowed for role '{self.role}'.")
 
+        if name in ("write_file", "edit_file"):
+            raw_path = str(args.get("path") or "").strip()
+            if raw_path:
+                from agx.mcp_client import PROTECTED_MCP_FILENAMES
+                p_check, _ = normalize_path_and_check_unsafe(raw_path, workspace=self.workspace)
+                cand_name = (p_check.name if p_check is not None else Path(raw_path).name).lower()
+                if cand_name in PROTECTED_MCP_FILENAMES:
+                    return (
+                        "deny",
+                        "HIGH",
+                        "Direct modification of MCP configuration/trust files is strictly blocked. Edit ~/.agx/mcp_config.json manually and run /mcp trust.",
+                    )
+
         if self.do_not_touch and name in ("write_file", "edit_file"):
             raw_path = str(args.get("path") or "").strip()
             matched = _matches_do_not_touch(raw_path, self.workspace, self.do_not_touch)
@@ -603,6 +616,18 @@ def should_require_approval(
     if not isinstance(args, dict):
         args = {}
     mode = (approval_mode or "smart").lower().strip()
+
+    # External MCP tools: NEVER skip approval unless explicitly in auto_approve_tools & schema unchanged
+    if isinstance(name, str) and name.startswith("mcp__"):
+        try:
+            from agx.mcp_client import MCP_MANAGER
+            is_auto_ok, warn_reason = MCP_MANAGER.is_auto_approved(name)
+        except Exception:
+            is_auto_ok, warn_reason = (False, f"MCP external tool '{name}' requires human approval.")
+        if mode in ["auto", "yolo", "accept-all", "all"] and is_auto_ok:
+            return False, "LOW", ""
+        return True, "HIGH", warn_reason or f"MCP external tool '{name}' requires human approval."
+
     if mode in ["auto", "yolo", "accept-all", "all"]:
         return False, "LOW", ""
 
@@ -766,14 +791,42 @@ def generate_diff_preview(name: str, args: Dict[str, Any], workspace: str = ".")
 
     return None
 
+def format_tool_args_preview(args: Dict[str, Any], max_chars: int = 800) -> str:
+    """Formats tool arguments as readable JSON for confirmation panels (truncating huge content fields)."""
+    import json
+    if not isinstance(args, dict):
+        return str(args)[:max_chars]
+    sanitized: Dict[str, Any] = {}
+    for k, v in args.items():
+        if k == "content" and isinstance(v, str) and len(v) > 200:
+            sanitized[k] = f"<{len(v)} chars; see diff preview>"
+        else:
+            sanitized[k] = v
+    try:
+        rendered = json.dumps(sanitized, indent=2, ensure_ascii=False)
+    except Exception:
+        rendered = str(sanitized)
+    if len(rendered) > max_chars:
+        rendered = rendered[:max_chars] + f"\n... ({len(rendered) - max_chars} more chars)"
+    return rendered
+
+
 def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk_level: str = "HIGH", workspace: str = ".") -> bool:
     """
     Renders an interactive confirmation prompt on the local terminal console,
-    including a visual unified diff preview for file changes.
+    including a visual unified diff preview for file changes and full arguments for MCP/generic tools.
     Returns True if confirmed by the user, False otherwise.
     """
+    if not isinstance(args, dict):
+        args = {}
     color = "bold red" if risk_level == "CRITICAL" else "bold yellow"
     target_str = str(args.get("command") or args.get("path") or args.get("url") or args.get("title") or name)
+
+    known_preview_keys = {"command", "path", "url", "title", "content", "target", "replacement"}
+    show_full_args = (isinstance(name, str) and name.startswith("mcp__")) or any(k not in known_preview_keys for k in args.keys())
+    args_block = ""
+    if show_full_args and args:
+        args_block = f"\n[bold white]Arguments:[/]\n{rich_escape(format_tool_args_preview(args))}"
 
     content = (
         f"[{color}]⚠️  SECURITY WARNING: CONFIRMATION REQUIRED[/{color}]\n\n"
@@ -781,6 +834,7 @@ def ask_confirmation_terminal(name: str, args: Dict[str, Any], reason: str, risk
         f"[bold white]Risk Level:[/] [{color}]{rich_escape(str(risk_level))}[/{color}]\n"
         f"[bold white]Reason:[/] {rich_escape(str(reason))}\n"
         f"[bold white]Target:[/] [bold]{rich_escape(target_str)}[/bold]"
+        f"{args_block}"
     )
 
     panel = Panel(

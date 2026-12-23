@@ -649,6 +649,37 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         TRACKER.render_usage_panel()
     elif cmd == "/models":
         print_models(agent.router.current_model)
+    elif cmd == "/mcp":
+        from agx.mcp_client import MCP_MANAGER
+        sub = (arg or "").strip().lower()
+        if sub == "trust":
+            digest, st = MCP_MANAGER.trust_and_reload()
+            if digest:
+                console.print(f"[bold green]✔ Trusted ~/.agx/mcp_config.json[/bold green] [dim](sha256: {digest[:16]}...)[/dim]\n")
+            else:
+                console.print("[yellow]No ~/.agx/mcp_config.json file found to trust.[/yellow]\n")
+        elif sub == "reload":
+            MCP_MANAGER.reload()
+            st = MCP_MANAGER.get_status()
+            console.print("[bold green]✔ Reloaded MCP configuration.[/bold green]\n")
+        else:
+            st = MCP_MANAGER.get_status()
+        lines = [
+            f"[bold white]Config:[/] [dim]{st['config_path']}[/dim]",
+            f"[bold white]Exists:[/] {'Yes' if st['config_exists'] else 'No'} | [bold white]Trusted:[/] {'[green]YES[/green]' if st['trusted'] else '[yellow]NO[/yellow]'}",
+        ]
+        if st["servers"]:
+            for sname, sinfo in st["servers"].items():
+                state = "[green]RUNNING[/green]" if sinfo.get("running") else "[red]STOPPED[/red]"
+                proto = f" ({sinfo['protocol']})" if sinfo.get("protocol") else ""
+                err = f" — [red]{sinfo['error']}[/red]" if sinfo.get("error") else ""
+                tools_s = ", ".join(sinfo.get("tools") or []) or "(none)"
+                lines.append(f"• [cyan]{sname}[/cyan]: {state}{proto} · tools: [dim]{tools_s}[/dim]{err}")
+        else:
+            lines.append("[dim]No MCP servers configured. Create ~/.agx/mcp_config.json and run /mcp trust.[/dim]")
+        lines.append("\n[dim]Commands: /mcp | /mcp trust | /mcp reload[/dim]")
+        console.print(Panel("\n".join(lines), title="[bold cyan]🔌 MCP Servers (stdio)[/bold cyan]", border_style="cyan", box=ROUNDED))
+        console.print()
     elif cmd == "/orchestrator":
         parts = arg.split(maxsplit=1) if arg else []
         sub = parts[0].lower() if parts else ""

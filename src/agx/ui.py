@@ -98,6 +98,7 @@ SLASH_COMMAND_DEFS = {
     "/compact": "Compress and summarize prior dialogue to reclaim 80%+ context tokens (/compact, /comp)",
     "/keys": "Inspect configured API keys and credential resolution sources",
     "/key": "Save or update API key to ~/.agx/keys.json (/key <provider> <key>)",
+    "/mcp": "Inspect, trust, or reload user-level stdio MCP servers (/mcp [trust|reload])",
     "/tasks": "List and inspect running daemon and background processes (/tasks, /task)",
     "/kill": "Terminate a running background process by task ID (/kill <task_id>)",
     "/approval": "Configure approval mode (/approval auto|smart|strict, /yolo, /safe)",
@@ -537,6 +538,7 @@ def print_help():
     table.add_row("/test-loop [cmd]", "/loop, /tdd", "Run tests and autonomously repair failures in a loop")
     table.add_row("/approval [mode]", "/yolo, /safe", "Configure approval mode (auto, smart, strict)")
     table.add_row("/keys, /key <p> <v>", "/apikeys", "Inspect or save provider API keys")
+    table.add_row("/mcp [trust|reload]", "", "Inspect, trust, or reload user-level stdio MCP servers")
     table.add_row("/tasks, /kill <id>", "/task, /ps", "List or terminate background tasks")
     table.add_row("/export [pr]", "/exp", "Export session to Markdown report or PR template")
     table.add_row("/queue", "/q", "View pending background prompt queue")

@@ -945,7 +945,10 @@ class TelegramRemoteBridge:
             f"• *Target*: `{target_str}`"
         )
 
-        from agx.safety import generate_diff_preview
+        from agx.safety import generate_diff_preview, format_tool_args_preview
+        known_tg_keys = {"command", "path", "content", "target", "replacement"}
+        if isinstance(args, dict) and args and ((isinstance(name, str) and name.startswith("mcp__")) or any(k not in known_tg_keys for k in args.keys())):
+            prompt_text += f"\n\n*Arguments*:\n```json\n{format_tool_args_preview(args, max_chars=500)}\n```"
         ws = getattr(self.agent, "workspace", ".") if self.agent else "."
         diff_snippet = generate_diff_preview(name, args, workspace=ws)
         if diff_snippet:

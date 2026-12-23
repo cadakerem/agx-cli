@@ -3,15 +3,15 @@
 A multi-provider terminal coding agent with smart model routing, interactive diff approvals, background task management, and an optional Telegram remote bridge.
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-194%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-199%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
 
 ## What It Does
 
-* **Orchestrator Mode (Planner + Executor):** Code-driven `PLAN → AWAIT_APPROVAL → EXECUTE → VERIFY` state machine with separate per-role message histories, `ToolPolicy` runtime enforcement, hash-bound plan approvals, and deterministic verification (`/plan`, `/orchestrator`). Supports **Groq**, **Google Gemini (1M context)**, **OpenRouter**, **Nvidia NIM**, and local **Ollama**.
-  > **Privacy note:** Setting the **Executor** role to a local Ollama model keeps normal chat, `/compact`, and subagent calls strictly local. For 100% local/offline privacy (including `/plan`), configure **both** Planner and Executor roles to use local Ollama models.
+* **Orchestrator Mode (Planner + Executor):** Code-driven `PLAN → AWAIT_APPROVAL → EXECUTE → VERIFY` state machine with separate per-role message histories, `ToolPolicy` runtime enforcement, hash-bound plan approvals, post-command `do_not_touch` SHA-256 checks, and deterministic verification (`/plan`, `/orchestrator`). Supports **Groq**, **Google Gemini (1M context)**, **OpenRouter**, **Nvidia NIM**, **Ollama**, and **LM Studio**.
+  > **Privacy note:** Setting the **Executor** role to a local backend (`ollama/...` or `lmstudio/...`) keeps normal chat, `/compact`, and subagent calls strictly local. For 100% local/offline privacy (including `/plan`), configure **both** Planner and Executor roles to use local models.
 * **Interactive Terminal UI:** Built with `prompt_toolkit` and `rich` — supports `@` file autocomplete, arrow-key reasoning effort selection (`LOW` / `MED` / `HIGH`), live thinking/tool status updates, and double `Ctrl+C` exit protection.
 * **Human-in-the-Loop Safety:** Three approval modes (`smart`, `auto`, `strict`) with syntax-highlighted unified diff previews before modifying files or running destructive commands.
 * **Background Tasks & Subagents:** Run dev servers or watchers in the background (`/tasks`, `/kill`) and delegate read-only research to subagents without cluttering the main context.
@@ -38,7 +38,7 @@ agx-cli/
 │   ├── ui.py           # Terminal rendering, banners & interactive pickers
 │   ├── pacer.py        # Markdown streaming & syntax highlighting
 │   └── symlinks.py     # Dynamic skill & rules loader
-├── tests/              # 194 unit tests
+├── tests/              # 199 unit tests
 ├── install.sh          # Linux / macOS installer
 ├── install.ps1         # Windows PowerShell installer
 ├── pyproject.toml
@@ -103,7 +103,19 @@ agx -p "/key groq gsk_..."
 agx -p "/key gemini ..."
 ```
 
-Common ways to launch `agx`:
+### Local Models (Ollama & LM Studio)
+
+No API key is required for local OpenAI-compatible servers. Explicit prefixes (`ollama/...`, `lmstudio/...`) always take precedence over cloud heuristics:
+
+```bash
+agx -m ollama/qwen2.5-coder:7b          # Default: http://localhost:11434/v1 (OLLAMA_BASE_URL)
+agx -m lmstudio/qwen2.5-coder-7b        # Default: http://localhost:1234/v1  (LMSTUDIO_BASE_URL)
+agx --planner ollama/qwen2.5-coder:7b --executor lmstudio/qwen2.5-coder-7b
+```
+
+* Live models discovered from `GET /v1/models` appear automatically in `/model` and `/models` when the local server is running.
+* Default local timeout is **120s** (configurable via `AGX_LOCAL_TIMEOUT`). Workspace `.env` files cannot override `OLLAMA_BASE_URL` or `LMSTUDIO_BASE_URL`.
+* **Context window requirement:** Local models require a context window large enough to fit AGX's tool schemas plus conversation history (recommended **>= 16k–32k tokens**).
 
 ```bash
 agx                                 # Interactive session in current directory

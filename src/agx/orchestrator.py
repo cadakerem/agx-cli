@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from agx.config import PLANS_DIR
-from agx.safety import ToolPolicy, ask_confirmation_terminal
+from agx.safety import ToolPolicy, ask_confirmation_terminal, _matches_do_not_touch
 from agx.tools import TOOL_SCHEMAS, execute_tool, get_shell_command, resolve_workspace_path
 
 
@@ -191,6 +191,70 @@ def _sha256_file(path_str: str, workspace: str) -> Optional[str]:
         return None
 
 
+_DNT_SNAP_IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+
+
+def _snapshot_do_not_touch(workspace: str, do_not_touch: List[str]) -> Dict[str, str]:
+    """Captures rel_posix -> sha256 for all files currently matching plan do_not_touch rules."""
+    if not do_not_touch:
+        return {}
+    ws = Path(workspace).resolve()
+    snap: Dict[str, str] = {}
+
+    def _record_file(fp: Path):
+        try:
+            rel_posix = fp.resolve().relative_to(ws).as_posix()
+        except Exception:
+            return
+        if rel_posix in snap:
+            return
+        if _matches_do_not_touch(rel_posix, str(ws), do_not_touch):
+            try:
+                snap[rel_posix] = hashlib.sha256(fp.read_bytes()).hexdigest()
+            except Exception:
+                pass
+
+    for root, dirnames, filenames in os.walk(ws, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d not in _DNT_SNAP_IGNORED_DIRS]
+        rp = Path(root)
+        for fname in filenames:
+            _record_file(rp / fname)
+
+    # Also check explicit non-glob rules directly (e.g. if under an ignored dir)
+    for rule in do_not_touch:
+        r = str(rule).strip()
+        if not r or any(ch in r for ch in "*?["):
+            continue
+        r_clean = r.replace("\\", "/").lstrip("./").rstrip("/")
+        if not r_clean:
+            continue
+        try:
+            target = resolve_workspace_path(r_clean, workspace=str(ws))
+            if target.is_file():
+                _record_file(target)
+            elif target.is_dir():
+                for root, _, filenames in os.walk(target, followlinks=False):
+                    rp = Path(root)
+                    for fname in filenames:
+                        _record_file(rp / fname)
+        except Exception:
+            continue
+
+    return snap
+
+
+def _diff_do_not_touch(before: Dict[str, str], after: Dict[str, str]) -> List[str]:
+    """Returns sorted list of do_not_touch paths modified, deleted, or created."""
+    violated = set()
+    for k, old_h in before.items():
+        if k not in after or after[k] != old_h:
+            violated.add(k)
+    for k in after:
+        if k not in before:
+            violated.add(k)
+    return sorted(violated)
+
+
 def _extract_json_block(text: str) -> Optional[Dict[str, Any]]:
     raw = (text or "").strip()
     m = re.search(r"<PLAN_JSON>\s*(.*?)\s*</PLAN_JSON>", raw, re.DOTALL | re.IGNORECASE)
@@ -336,6 +400,8 @@ class Orchestrator:
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         confirmation_handler: Optional[Callable[[str, Dict[str, Any], str, str], bool]] = None,
+        dnt_rules: Optional[List[str]] = None,
+        dnt_baseline: Optional[Dict[str, str]] = None,
     ) -> tuple[str, Dict[str, Any]]:
         role_models = self.router.get_role_models(role)
         primary_model = role_models[0]
@@ -432,6 +498,17 @@ class Orchestrator:
                     if on_tool_start:
                         on_tool_start(name, args)
                     result = execute_tool(name, args, router=self.router, workspace=self.workspace, agent=self.agent)
+                    if name == "run_command" and dnt_rules and dnt_baseline is not None:
+                        violations = _diff_do_not_touch(dnt_baseline, _snapshot_do_not_touch(self.workspace, dnt_rules))
+                        if violations:
+                            viol_msg = f"Error: do_not_touch integrity violation after run_command ({', '.join(violations)})"
+                            meta["blocked_tools"].append(f"run_command: do_not_touch integrity violation ({', '.join(violations)})")
+                            meta["status"] = "failed"
+                            if on_tool_finish:
+                                on_tool_finish(name, viol_msg)
+                            messages.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": viol_msg})
+                            processed_ids.add(call_id)
+                            return final_text, meta
                     if on_tool_finish:
                         on_tool_finish(name, result)
                     messages.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": str(result)})
@@ -532,6 +609,8 @@ class Orchestrator:
         commands: List[str],
         exec_policy: ToolPolicy,
         confirmation_handler: Optional[Callable[[str, Dict[str, Any], str, str], bool]] = None,
+        dnt_rules: Optional[List[str]] = None,
+        dnt_baseline: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         for cmd in commands:
             if self._cancelled():
@@ -557,6 +636,15 @@ class Orchestrator:
                     encoding="utf-8",
                     errors="replace",
                 )
+                if dnt_rules and dnt_baseline is not None:
+                    violations = _diff_do_not_touch(dnt_baseline, _snapshot_do_not_touch(self.workspace, dnt_rules))
+                    if violations:
+                        return {
+                            "status": "FAILED",
+                            "command": cmd,
+                            "output": f"do_not_touch integrity violation: {', '.join(violations)}",
+                            "returncode": -1,
+                        }
                 out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
                 if proc.returncode != 0:
                     return {"status": "FAILED", "command": cmd, "output": out[-3000:], "returncode": proc.returncode}
@@ -595,6 +683,7 @@ class Orchestrator:
         planner_policy = ToolPolicy(role="planner", workspace=self.workspace, approval_mode=self.approval_mode)
 
         dnt_block = "\n".join(f"- {d}" for d in plan.do_not_touch) if plan.do_not_touch else "- (none)"
+        dnt_baseline = _snapshot_do_not_touch(self.workspace, plan.do_not_touch)
         step_reports: List[str] = []
 
         for step in plan.steps:
@@ -632,6 +721,8 @@ class Orchestrator:
                 on_tool_delta=on_tool_delta,
                 on_route_selected=on_route_selected,
                 confirmation_handler=confirmation_handler,
+                dnt_rules=plan.do_not_touch,
+                dnt_baseline=dnt_baseline,
             )
             if step_meta["status"] == "cancelled" or self._cancelled():
                 step.status = "cancelled"
@@ -673,7 +764,13 @@ class Orchestrator:
             }
 
         replan_count = 0
-        verify_res = self._run_verify_commands(plan.verify_commands, exec_policy, confirmation_handler=confirmation_handler)
+        verify_res = self._run_verify_commands(
+            plan.verify_commands,
+            exec_policy,
+            confirmation_handler=confirmation_handler,
+            dnt_rules=plan.do_not_touch,
+            dnt_baseline=dnt_baseline,
+        )
         for repair_round in range(1, max_repair_rounds + 1):
             if verify_res["status"] == "PASSED":
                 break
@@ -742,12 +839,20 @@ class Orchestrator:
                 on_tool_delta=on_tool_delta,
                 on_route_selected=on_route_selected,
                 confirmation_handler=confirmation_handler,
+                dnt_rules=plan.do_not_touch,
+                dnt_baseline=dnt_baseline,
             )
             if repair_meta["status"] == "cancelled" or self._cancelled():
                 self.state = OrchestratorState.CANCELLED
                 self._clear_cancel_flag()
                 return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
-            verify_res = self._run_verify_commands(plan.verify_commands, exec_policy, confirmation_handler=confirmation_handler)
+            verify_res = self._run_verify_commands(
+                plan.verify_commands,
+                exec_policy,
+                confirmation_handler=confirmation_handler,
+                dnt_rules=plan.do_not_touch,
+                dnt_baseline=dnt_baseline,
+            )
 
         if verify_res["status"] == "PASSED":
             self.state = OrchestratorState.DONE

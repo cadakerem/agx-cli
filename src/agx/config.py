@@ -28,6 +28,8 @@ KNOWN_KEYS = [
     "GITHUB_TOKEN",
     "MISTRAL_API_KEY",
     "OLLAMA_BASE_URL",
+    "LMSTUDIO_BASE_URL",
+    "AGX_LOCAL_TIMEOUT",
     "TAVILY_API_KEY",
     "DEEPSEEK_API_KEY",
 ]
@@ -65,6 +67,11 @@ ALIAS_MAP = {
     "codestral_api_key": "MISTRAL_API_KEY",
     "ollama": "OLLAMA_BASE_URL",
     "ollama_url": "OLLAMA_BASE_URL",
+    "lmstudio": "LMSTUDIO_BASE_URL",
+    "lm_studio": "LMSTUDIO_BASE_URL",
+    "lmstudio_url": "LMSTUDIO_BASE_URL",
+    "local_timeout": "AGX_LOCAL_TIMEOUT",
+    "agx_local_timeout": "AGX_LOCAL_TIMEOUT",
 }
 
 def normalize_key_name(name: str) -> str:
@@ -216,7 +223,7 @@ def load_api_keys_with_sources(workspace: Optional[str] = None) -> Tuple[Dict[st
     if ws_env.is_file():
         parsed = parse_env_file(ws_env)
         for k, v in parsed.items():
-            if normalize_key_name(k) == "OLLAMA_BASE_URL":
+            if normalize_key_name(k) in ("OLLAMA_BASE_URL", "LMSTUDIO_BASE_URL"):
                 continue
             _assign(k, v, f"Workspace ({ws_env.name})")
 
@@ -233,33 +240,115 @@ KEYS: Dict[str, str] = {}
 PROVIDERS = {
     "nvidia": {
         "base_url": "https://integrate.api.nvidia.com/v1",
-        "api_key": ""
+        "api_key": "",
+        "local": False,
+        "prefix": "nvidia/",
     },
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
-        "api_key": ""
+        "api_key": "",
+        "local": False,
+        "prefix": "groq/",
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "api_key": ""
+        "api_key": "",
+        "local": False,
+        "prefix": "gemini/",
     },
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
-        "api_key": ""
+        "api_key": "",
+        "local": False,
+        "prefix": "openrouter/",
     },
     "github": {
         "base_url": "https://models.inference.ai.azure.com",
-        "api_key": ""
+        "api_key": "",
+        "local": False,
+        "prefix": "github/",
     },
     "mistral": {
         "base_url": "https://codestral.mistral.ai/v1",
-        "api_key": ""
+        "api_key": "",
+        "local": False,
+        "prefix": "mistral/",
     },
     "ollama": {
         "base_url": "http://localhost:11434/v1",
-        "api_key": "ollama"
-    }
+        "api_key": "ollama",
+        "local": True,
+        "prefix": "ollama/",
+    },
+    "lmstudio": {
+        "base_url": "http://localhost:1234/v1",
+        "api_key": "lm-studio",
+        "local": True,
+        "prefix": "lmstudio/",
+    },
 }
+
+
+def is_local_provider(provider_name: str) -> bool:
+    """Returns True if the named provider is registered as a local/offline backend."""
+    cfg = PROVIDERS.get((provider_name or "").lower().strip())
+    return bool(cfg and cfg.get("local", False))
+
+
+def get_local_timeout() -> float:
+    """Returns configurable timeout (seconds) for local OpenAI-compatible servers (default 120s)."""
+    raw = os.environ.get("AGX_LOCAL_TIMEOUT") or KEYS.get("AGX_LOCAL_TIMEOUT") or ""
+    try:
+        val = float(str(raw).strip()) if str(raw).strip() else 120.0
+        return max(5.0, val)
+    except Exception:
+        return 120.0
+
+
+def is_loopback_url(url: str) -> bool:
+    """Returns True if url points strictly to localhost or a loopback IP address."""
+    import ipaddress
+    import urllib.parse
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        host = (parsed.hostname or "").lower().strip("[]")
+        if not host:
+            return False
+        if host == "localhost":
+            return True
+        return ipaddress.ip_address(host).is_loopback
+    except Exception:
+        return False
+
+
+def discover_local_models(provider: str, timeout: float = 1.0) -> list:
+    """Queries GET <base_url>/models on a local OpenAI-compatible server; returns prefixed IDs or [] on error."""
+    import urllib.request
+    prov = (provider or "").lower().strip()
+    cfg = PROVIDERS.get(prov)
+    if not cfg or not cfg.get("local"):
+        return []
+    base_url = (cfg.get("base_url") or "").rstrip("/")
+    prefix = cfg.get("prefix") or f"{prov}/"
+    if not base_url:
+        return []
+    url = f"{base_url}/models"
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        items = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return []
+        models = []
+        for item in items:
+            if isinstance(item, dict) and item.get("id"):
+                mid = str(item["id"]).strip()
+                if mid:
+                    models.append(f"{prefix}{mid}")
+        return models
+    except Exception:
+        return []
 
 def reload_api_keys(workspace: Optional[str] = None) -> Dict[str, str]:
     """Reloads API keys from all tiers and refreshes global KEYS and PROVIDERS."""
@@ -284,6 +373,9 @@ def reload_api_keys(workspace: Optional[str] = None) -> Dict[str, str]:
     if "ollama" in PROVIDERS:
         PROVIDERS["ollama"]["base_url"] = KEYS.get("OLLAMA_BASE_URL") or "http://localhost:11434/v1"
         PROVIDERS["ollama"]["api_key"] = "ollama"
+    if "lmstudio" in PROVIDERS:
+        PROVIDERS["lmstudio"]["base_url"] = KEYS.get("LMSTUDIO_BASE_URL") or "http://localhost:1234/v1"
+        PROVIDERS["lmstudio"]["api_key"] = "lm-studio"
     return KEYS
 
 def save_api_key(provider_or_key: str, value: str) -> Tuple[str, Path]:
@@ -406,6 +498,15 @@ VERIFIED_CODING_MODELS = [
         "params": "7B",
         "speed": "Hardware Dependent",
         "features": ["100% Offline", "Zero Quota Limits", "Private"]
+    },
+    {
+        "id": "lmstudio/local-model",
+        "provider": "lmstudio",
+        "name": "LM Studio Local Model",
+        "type": "Offline Local Model",
+        "params": "Local",
+        "speed": "Hardware Dependent",
+        "features": ["100% Offline", "OpenAI-Compatible", "Private"]
     }
 ]
 

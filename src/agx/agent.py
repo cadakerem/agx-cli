@@ -230,8 +230,11 @@ class Agent:
         elif provider == "mistral":
             return "Mistral (codestral-22b)"
         elif provider == "ollama":
-            short = model_id.split("/")[-1]
+            short = model_id.split("/", 1)[-1]
             return f"Ollama ({short})"
+        elif provider == "lmstudio":
+            short = model_id.split("/", 1)[-1]
+            return f"LM Studio ({short})"
         else:
             short = model_id.split("/")[-1]
             return f"{provider.capitalize()} ({short})"
@@ -283,7 +286,7 @@ class Agent:
             return f"{rem_openrouter} req"
         elif provider == "mistral":
             return "FIM quota"
-        elif provider == "ollama":
+        elif provider in ("ollama", "lmstudio"):
             return "offline"
         else:
             return "available"
@@ -708,10 +711,10 @@ Active Workspace: {self.workspace}
             on_progress("Synthesizing technical context summary...")
 
         digest_tokens = len(conversation_digest) // 4
-        from agx.router import resolve_local_ollama_model
-        local_ollama = resolve_local_ollama_model(self.router)
-        if local_ollama:
-            summary_candidates = [local_ollama]
+        from agx.router import resolve_local_model
+        local_model = resolve_local_model(self.router)
+        if local_model:
+            summary_candidates = [local_model]
         else:
             from agx.config import load_api_keys
             keys = load_api_keys(workspace=self.workspace)

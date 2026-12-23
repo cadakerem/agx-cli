@@ -357,9 +357,15 @@ _DNT_COPY_CMDS = {"cp", "copy", "copy-item"}
 _DNT_PS_PATH_FLAGS = {"-path", "-literalpath", "-destination", "-filepath"}
 _DNT_INLINE_RUNNERS = {"python", "python3", "py", "node", "bash", "sh", "zsh", "pwsh", "powershell"}
 _DNT_INLINE_WRITE_RE = re.compile(
-    r"(write_text|write_bytes|open\s*\(|writeFile|unlink|remove|rename|replace|shutil\.|set-content|add-content|out-file|clear-content|remove-item|>>?)",
+    r"(write_text|write_bytes|open\s*\([^)]*['\"][wax+][^'\"]*['\"]|writeFile|unlink|remove|rename|replace|shutil\.|set-content|add-content|out-file|clear-content|remove-item|>>?)",
     re.IGNORECASE,
 )
+
+KNOWN_BUILTIN_TOOLS = {
+    "read_file", "write_file", "edit_file", "run_command", "manage_task",
+    "git_diff", "list_dir", "search_web", "fetch_url", "search_files",
+    "invoke_subagent", "github", "obsidian_write", "update_steps",
+}
 
 
 def _strip_quotes(tok: str) -> str:
@@ -597,6 +603,10 @@ def should_require_approval(
     mode = (approval_mode or "smart").lower().strip()
     if mode in ["auto", "yolo", "accept-all", "all"]:
         return False, "LOW", ""
+
+    # Fail-closed default for unknown / external (e.g. MCP) tools in smart & strict modes
+    if name not in KNOWN_BUILTIN_TOOLS:
+        return True, "HIGH", f"Unknown/external tool '{name}' requires human approval."
 
     if mode == "strict":
         action = str(args.get("action") or "").lower().strip()

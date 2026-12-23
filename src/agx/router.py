@@ -12,6 +12,9 @@ from agx.config import (
     normalize_model_mode,
     load_orchestrator_config,
     save_orchestrator_config,
+    is_local_provider,
+    get_local_timeout,
+    is_loopback_url,
 )
 from agx.usage import TRACKER
 from agx.ui import sanitize_surrogates
@@ -39,8 +42,8 @@ def _compute_max_tokens(provider: str, est_input_tokens: int) -> int:
     return 8192
 
 
-def resolve_local_ollama_model(router: Any) -> Optional[str]:
-    """Returns the local Ollama model to pin if the router is operating in local-only Ollama mode."""
+def resolve_local_model(router: Any) -> Optional[str]:
+    """Returns the local model (Ollama/LM Studio) to pin if the router is using a local Executor or model."""
     if router is None:
         return None
     get_prov = getattr(router, "get_provider_for_model", None)
@@ -55,15 +58,33 @@ def resolve_local_ollama_model(router: Any) -> Optional[str]:
             if (
                 isinstance(executor, str)
                 and executor.strip()
-                and get_prov(executor) == "ollama"
+                and is_local_provider(get_prov(executor))
             ):
                 return executor
             return None
-        if get_prov(current) == "ollama":
+        if is_local_provider(get_prov(current)):
             return current
     except Exception:
         return None
     return None
+
+
+def is_local_model(model_id: str, router: Any = None) -> bool:
+    """Returns True if model_id routes to a registered local provider (Ollama, LM Studio, etc.)."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        return False
+    if router is not None and callable(getattr(router, "get_provider_for_model", None)):
+        return is_local_provider(router.get_provider_for_model(model_id))
+    m_lower = model_id.lower()
+    for prov_name, cfg in PROVIDERS.items():
+        prefix = cfg.get("prefix")
+        if prefix and m_lower.startswith(prefix):
+            return bool(cfg.get("local", False))
+    return False
+
+
+# Backwards-compatible alias
+resolve_local_ollama_model = resolve_local_model
 
 
 _ALLOWED_MSG_KEYS = {"role", "content", "name", "tool_calls", "tool_call_id"}
@@ -98,6 +119,7 @@ class LLMRouter:
         self.planner_fallbacks: List[str] = list(planner_fallbacks) if planner_fallbacks is not None else list(orch_cfg["planner_fallbacks"])
         self.executor_fallbacks: List[str] = list(executor_fallbacks) if executor_fallbacks is not None else list(orch_cfg["executor_fallbacks"])
         self.clients: Dict[str, OpenAI] = {}
+        self.non_local_warnings: List[str] = []
         self._init_clients()
 
     def is_orchestrator_mode(self) -> bool:
@@ -130,10 +152,10 @@ class LLMRouter:
         return cfg
 
     def get_local_ollama_model(self) -> Optional[str]:
-        return resolve_local_ollama_model(self)
+        return resolve_local_model(self)
 
     def get_role_models(self, role: str) -> List[str]:
-        """Returns [primary, *explicit_fallbacks] for 'planner' or 'executor', isolating local Ollama."""
+        """Returns [primary, *explicit_fallbacks] for 'planner' or 'executor', isolating local providers."""
         r = (role or "executor").lower().strip()
         if r == "planner":
             primary = self.planner_model
@@ -141,7 +163,7 @@ class LLMRouter:
         else:
             primary = self.executor_model
             fbs = self.executor_fallbacks
-        if self.get_provider_for_model(primary) == "ollama":
+        if is_local_provider(self.get_provider_for_model(primary)):
             return [primary]
         seen = [primary]
         for m in fbs:
@@ -150,20 +172,27 @@ class LLMRouter:
         return seen
 
     def _init_clients(self):
+        self.non_local_warnings = []
+        local_timeout = get_local_timeout()
         for provider_name, cfg in PROVIDERS.items():
             api_key = cfg.get("api_key")
             base_url = cfg.get("base_url")
-            if provider_name == "ollama":
+            if cfg.get("local"):
+                resolved_url = base_url or ("http://localhost:1234/v1" if provider_name == "lmstudio" else "http://localhost:11434/v1")
+                if not is_loopback_url(resolved_url):
+                    warn_msg = f"Warning: '{provider_name}' base URL '{resolved_url}' is NOT a loopback address (not local)."
+                    logger.warning(warn_msg)
+                    self.non_local_warnings.append(warn_msg)
                 try:
                     self.clients[provider_name] = OpenAI(
-                        base_url=base_url or "http://localhost:11434/v1",
-                        api_key="ollama",
-                        timeout=30.0,
-                        max_retries=1
+                        base_url=resolved_url,
+                        api_key=api_key or "local",
+                        timeout=local_timeout,
+                        max_retries=1,
                     )
-                    logger.info(f"Initialized client for provider: {provider_name}")
-                except Exception:
-                    pass
+                    logger.info(f"Initialized local client for provider: {provider_name} ({resolved_url}, timeout={local_timeout}s)")
+                except Exception as e:
+                    logger.error(f"Failed to initialize local client for {provider_name}: {e}")
                 continue
 
             if api_key and not api_key.startswith("buraya_"):
@@ -187,20 +216,33 @@ class LLMRouter:
                     logger.error(f"Failed to initialize client for {provider_name}: {e}")
 
     def get_provider_for_model(self, model_id: str) -> str:
+        m_lower = (model_id or "").lower().strip()
+        # 1. Explicit provider prefix ALWAYS wins (prevents ollama/codestral -> mistral leaks)
+        for prov_name, cfg in PROVIDERS.items():
+            prefix = cfg.get("prefix")
+            if prefix and m_lower.startswith(prefix):
+                return prov_name
+        if m_lower.startswith("codestral/"):
+            return "mistral"
+
+        # 2. Exact verified catalog ID match
         for m in VERIFIED_CODING_MODELS:
             if m["id"] == model_id:
                 return m["provider"]
-        m_lower = model_id.lower()
-        if m_lower.startswith("gemini/") or "gemini" in m_lower:
-            return "gemini"
-        if m_lower.startswith("openrouter/") or "openrouter" in m_lower:
-            return "openrouter"
-        if m_lower.startswith("github/") or "github" in m_lower:
-            return "github"
-        if m_lower.startswith("mistral/") or "codestral" in m_lower:
-            return "mistral"
-        if m_lower.startswith("ollama/") or "ollama" in m_lower:
+
+        # 3. Substring heuristics last
+        if "lmstudio" in m_lower:
+            return "lmstudio"
+        if "ollama" in m_lower:
             return "ollama"
+        if "gemini" in m_lower:
+            return "gemini"
+        if "openrouter" in m_lower:
+            return "openrouter"
+        if "github" in m_lower:
+            return "github"
+        if "codestral" in m_lower:
+            return "mistral"
         if "nvidia" in m_lower or "nemotron" in m_lower:
             return "nvidia"
         return "groq"
@@ -243,7 +285,7 @@ class LLMRouter:
         if model_override:
             primary_model = model_override
             route_reason = f"Explicit Role/Override ({model_override})"
-            if self.get_provider_for_model(primary_model) == "ollama":
+            if is_local_provider(self.get_provider_for_model(primary_model)):
                 candidate_models = [primary_model]
             else:
                 candidate_models = [primary_model]
@@ -314,6 +356,8 @@ class LLMRouter:
                     api_model = model_id.split("/", 1)[-1]
                 elif provider == "ollama" and model_id.startswith("ollama/"):
                     api_model = model_id[7:]
+                elif provider == "lmstudio" and model_id.startswith("lmstudio/"):
+                    api_model = model_id[9:]
 
                 clean_messages = []
                 for m in messages:

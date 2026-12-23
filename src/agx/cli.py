@@ -275,6 +275,12 @@ def resolve_model_argument(arg: str) -> str:
     if arg_clean in ["auto", "smart", "hybrid", "orchestrator", "orch"]:
         return "orchestrator"
 
+    # Explicit provider prefixes ALWAYS win (prevent e.g. ollama/codestral -> mistral)
+    if any(arg_clean.startswith(p) for p in (
+        "ollama/", "lmstudio/", "openrouter/", "gemini/", "mistral/", "codestral/", "nvidia/", "groq/", "github/"
+    )):
+        return arg.strip()
+
     # 3. Match OpenRouter queries FIRST (strictly before Nvidia to prevent 550b/nemotron collision)
     if any(k in arg_clean for k in ["openrouter", ":free", "free"]):
         if any(k in arg_clean for k in ["gemma", "31b"]):
@@ -760,7 +766,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         if not arg:
             chosen = interactive_select(
                 title="Select Active AI Model",
-                options=get_active_available_models(),
+                options=get_active_available_models(discover_local=True),
                 current_id=agent.router.current_model
             )
             if not chosen:

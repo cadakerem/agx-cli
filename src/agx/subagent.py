@@ -52,10 +52,10 @@ def run_subagent(
     subagent_model = "qwen/qwen3.8-27b"
     t0 = time.time()
 
-    # Respect offline/local pin: never route sub-agent calls to cloud when parent router is pinned to Ollama
-    from agx.router import resolve_local_ollama_model
-    local_ollama = resolve_local_ollama_model(router)
-    is_local_ollama = bool(local_ollama)
+    # Respect offline/local pin: never route sub-agent calls to cloud when parent router uses a local model
+    from agx.router import resolve_local_model
+    local_model = resolve_local_model(router)
+    is_local_ollama = bool(local_model)
 
     while iteration < max_iterations:
         iteration += 1
@@ -63,7 +63,7 @@ def run_subagent(
             on_progress(f"Sub-Agent [{role}] thinking (Step {iteration}/{max_iterations})...")
 
         if is_local_ollama:
-            subagent_model = local_ollama
+            subagent_model = local_model
         else:
             # Optimal subagent model selection:
             # Long context / file inspection -> Gemini Flash (1M Context)

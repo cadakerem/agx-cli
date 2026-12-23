@@ -252,15 +252,24 @@ AVAILABLE_MODELS = [
         "provider": "OLLAMA",
         "params": "7B",
         "desc": "100% Offline Local Inference (Requires Ollama on localhost:11434)"
+    },
+    {
+        "num": "13",
+        "id": "lmstudio/local-model",
+        "name": "LM Studio Local Model",
+        "provider": "LMSTUDIO",
+        "params": "Local",
+        "desc": "100% Offline Local Inference (Requires LM Studio on localhost:1234)"
     }
 ]
 
-def get_active_available_models() -> List[Dict[str, Any]]:
-    """Returns only models whose providers have an active, configured API key."""
-    from agx.config import load_api_keys
+def get_active_available_models(discover_local: bool = False) -> List[Dict[str, Any]]:
+    """Returns only models whose providers have an active, configured API key (and optionally live local models)."""
+    from agx.config import load_api_keys, discover_local_models
     keys = load_api_keys()
 
     active_models = []
+    seen_ids = set()
     idx = 1
     for m in AVAILABLE_MODELS:
         p = m.get("provider", "").upper()
@@ -279,12 +288,32 @@ def get_active_available_models() -> List[Dict[str, Any]]:
             is_active = True
         elif p == "OLLAMA" and keys.get("OLLAMA_BASE_URL"):
             is_active = True
+        elif p == "LMSTUDIO" and keys.get("LMSTUDIO_BASE_URL"):
+            is_active = True
 
         if is_active:
             m_copy = dict(m)
             m_copy["num"] = str(idx)
             active_models.append(m_copy)
+            seen_ids.add(m_copy["id"])
             idx += 1
+
+    if discover_local:
+        for prov_key, prov_label in (("ollama", "OLLAMA"), ("lmstudio", "LMSTUDIO")):
+            for local_id in discover_local_models(prov_key, timeout=0.8):
+                if local_id in seen_ids:
+                    continue
+                short_name = local_id.split("/", 1)[-1]
+                active_models.append({
+                    "num": str(idx),
+                    "id": local_id,
+                    "name": f"{prov_label.title()} Local ({short_name})",
+                    "provider": prov_label,
+                    "params": "Local",
+                    "desc": f"Discovered live from {prov_key} server",
+                })
+                seen_ids.add(local_id)
+                idx += 1
 
     return active_models
 
@@ -369,7 +398,7 @@ class AGXCompleter(Completer):
                     return
                 parts = text.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
-                for m in get_active_available_models():
+                for m in get_active_available_models(discover_local=True):
                     if m["id"].lower().startswith(arg.lower()) or m["num"] == arg or arg.lower() in m["name"].lower():
                         yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
                 return
@@ -827,6 +856,8 @@ def print_models(current_model: str):
             continue
         if p == "ollama" and not keys.get("OLLAMA_BASE_URL"):
             continue
+        if p == "lmstudio" and not keys.get("LMSTUDIO_BASE_URL"):
+            continue
 
         is_active = (current_model == "auto") or (m["id"] == current_model)
         status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
@@ -850,7 +881,7 @@ def print_model_picker(current_model: str):
     table.add_column("Params", style="yellow")
     table.add_column("Description", style="white")
 
-    for m in get_active_available_models():
+    for m in get_active_available_models(discover_local=True):
         is_active = (current_model == m["id"])
         status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
         table.add_row(

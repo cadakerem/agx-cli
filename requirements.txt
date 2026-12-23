@@ -2,5 +2,6 @@
 # Minimal pure-Python core dependencies
 
 openai>=1.0.0
+httpx>=0.24.0
 prompt_toolkit>=3.0.0
 rich>=13.0.0

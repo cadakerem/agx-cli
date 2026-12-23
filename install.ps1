@@ -13,8 +13,10 @@ Write-Host ""
 
 # 1. Resolve AGX Directory
 $AgxDir = $PSScriptRoot
-if (-not $AgxDir -or -not (Test-Path (Join-Path $AgxDir "cli.py"))) {
-    if (Test-Path (Join-Path (Get-Location).Path "cli.py")) {
+if (-not $AgxDir -or -not (Test-Path (Join-Path $AgxDir "src\agx\cli.py"))) {
+    if (Test-Path (Join-Path (Get-Location).Path "src\agx\cli.py")) {
+        $AgxDir = (Get-Location).Path
+    } elseif (Test-Path (Join-Path (Get-Location).Path "cli.py")) {
         $AgxDir = (Get-Location).Path
     } elseif (Test-Path (Join-Path (Get-Location).Path "agx\cli.py")) {
         $AgxDir = Join-Path (Get-Location).Path "agx"

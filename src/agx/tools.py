@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import fnmatch
 import subprocess
 import platform
@@ -45,7 +46,9 @@ def resolve_workspace_path(path: str, workspace: Optional[str] = None) -> Path:
     p, unsafe_reason = normalize_path_and_check_unsafe(path, workspace=workspace)
     if unsafe_reason:
         raise ValueError(unsafe_reason)
-    return (p or Path(".")).resolve()
+    if p is None:
+        return (Path(workspace) if workspace else Path(".")).resolve()
+    return p.resolve()
 
 def tool_read_file(path: str, start_line: int = None, end_line: int = None, workspace: Optional[str] = None) -> str:
     try:
@@ -578,10 +581,24 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
     ignored_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".agx", ".gemini", "dist", "build", ".next", ".cache"}
     matches = []
     files_scanned = 0
+    search_timeout = 8.0
+    start_t = time.monotonic()
+    timed_out = False
 
-    target_files = [p] if p.is_file() else p.rglob("*")
+    def _iter_target_files():
+        if p.is_file():
+            yield p
+            return
+        for root, dirnames, filenames in os.walk(p, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d not in ignored_dirs]
+            root_path = Path(root)
+            for fname in filenames:
+                yield root_path / fname
 
-    for f in target_files:
+    for f in _iter_target_files():
+        if time.monotonic() - start_t > search_timeout:
+            timed_out = True
+            break
         if not f.is_file():
             continue
         try:
@@ -619,12 +636,16 @@ def tool_search_files(pattern: str, path: str = ".", max_matches: int = 30, work
             break
 
     if not matches:
+        if timed_out:
+            return f"No matches found for pattern '{pattern}' across {files_scanned} files in '{path}' (search timed out after 8s; narrow path or pattern)."
         return f"No matches found for pattern '{pattern}' across {files_scanned} files in '{path}'."
 
     res = [f"Found {len(matches)} match(es) for pattern '{pattern}' (scanned {files_scanned} files):"]
     res.extend(matches)
     if len(matches) >= max_matches:
         res.append(f"... (truncated at {max_matches} matches)")
+    if timed_out:
+        res.append("... (search timed out after 8s; narrow path or pattern)")
     return "\n".join(res)
 
 def tool_github(action: str, **kwargs) -> str:
@@ -1187,7 +1208,9 @@ def execute_tool(
                 workspace=workspace
             )
         elif name == "list_dir":
-            kwargs = {"path": arguments.get("path", ".")}
+            raw_path = arguments.get("path")
+            norm_path = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else "."
+            kwargs = {"path": norm_path}
             if workspace and workspace != ".":
                 kwargs["workspace"] = workspace
             return tool_list_dir(**kwargs)
@@ -1202,20 +1225,22 @@ def execute_tool(
                 max_length=arguments.get("max_length", 4000)
             )
         elif name == "search_files":
+            raw_path = arguments.get("path")
+            has_explicit_path = isinstance(raw_path, str) and bool(raw_path.strip())
             kwargs = {
                 "pattern": arguments.get("pattern", ""),
-                "path": arguments.get("path", workspace),
+                "path": raw_path.strip() if has_explicit_path else (workspace or "."),
                 "max_matches": arguments.get("max_matches", 30)
             }
             if workspace and workspace != ".":
                 try:
                     if Path(workspace).resolve() != Path.cwd().resolve():
                         kwargs["workspace"] = workspace
-                        if "path" not in arguments:
+                        if not has_explicit_path:
                             kwargs["path"] = "."
                 except Exception:
                     kwargs["workspace"] = workspace
-                    if "path" not in arguments:
+                    if not has_explicit_path:
                         kwargs["path"] = "."
             return tool_search_files(**kwargs)
         elif name == "invoke_subagent":

@@ -3,11 +3,12 @@ test_search_files.py - Unit Tests for Workspace Regex Search Tool (search_files)
 """
 
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from agx.tools import tool_search_files, execute_tool, TOOL_SCHEMAS, SUBAGENT_SCHEMAS
+from agx.tools import tool_search_files, resolve_workspace_path, execute_tool, TOOL_SCHEMAS, SUBAGENT_SCHEMAS
 from agx.subagent import run_subagent
 from agx.router import LLMRouter
 
@@ -75,6 +76,33 @@ class TestSearchFiles(unittest.TestCase):
         mock_tool.assert_called_once()
         self.assertIn("Sub-Agent Report [Code Searcher", report)
         self.assertIn("Found stream_completion in router.py", report)
+
+    def test_empty_path_resolves_to_workspace_not_cwd(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            marker_file = Path(tmpdir) / "sample.py"
+            marker_file.write_text("MARKER_TOKEN = 42\n", encoding="utf-8")
+            resolved = resolve_workspace_path("", workspace=tmpdir)
+            self.assertEqual(resolved, Path(tmpdir).resolve())
+            with patch("agx.tools.shutil.which", return_value=None):
+                res = execute_tool(
+                    "search_files",
+                    {"pattern": "MARKER_TOKEN", "path": ""},
+                    workspace=tmpdir,
+                )
+            self.assertIn("sample.py", res)
+            self.assertIn("MARKER_TOKEN", res)
+
+    def test_python_fallback_prunes_ignored_dirs(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nm_dir = Path(tmpdir) / "node_modules"
+            nm_dir.mkdir()
+            (nm_dir / "leak.txt").write_text("SHARED_PRUNE_TOKEN\n", encoding="utf-8")
+            (Path(tmpdir) / "app.py").write_text("SHARED_PRUNE_TOKEN\n", encoding="utf-8")
+            with patch("agx.tools.shutil.which", return_value=None):
+                res = tool_search_files(pattern="SHARED_PRUNE_TOKEN", path=tmpdir)
+            self.assertIn("app.py", res)
+            self.assertNotIn("leak.txt", res)
+            self.assertNotIn("node_modules", res)
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,14 +3,15 @@
 A multi-provider terminal coding agent with smart model routing, interactive diff approvals, background task management, and an optional Telegram remote bridge.
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-151%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-191%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
 
 ## What It Does
 
-* **Multi-Provider Intent Routing:** Routes fast chat and shell commands to **Groq**, large-context codebase reads to **Google Gemini (1M context)**, and heavy reasoning to **Gemini High CoT**, **OpenRouter**, or **Nvidia NIM** based on task complexity and available keys.
+* **Orchestrator Mode (Planner + Executor):** Code-driven `PLAN → AWAIT_APPROVAL → EXECUTE → VERIFY` state machine with separate per-role message histories, `ToolPolicy` runtime enforcement, hash-bound plan approvals, and deterministic verification (`/plan`, `/orchestrator`). Supports **Groq**, **Google Gemini (1M context)**, **OpenRouter**, **Nvidia NIM**, and local **Ollama**.
+  > **Privacy note:** For full local/offline privacy (including `/compact` and subagent calls), configure **both** Planner and Executor roles to use local Ollama models.
 * **Interactive Terminal UI:** Built with `prompt_toolkit` and `rich` — supports `@` file autocomplete, arrow-key reasoning effort selection (`LOW` / `MED` / `HIGH`), live thinking/tool status updates, and double `Ctrl+C` exit protection.
 * **Human-in-the-Loop Safety:** Three approval modes (`smart`, `auto`, `strict`) with syntax-highlighted unified diff previews before modifying files or running destructive commands.
 * **Background Tasks & Subagents:** Run dev servers or watchers in the background (`/tasks`, `/kill`) and delegate read-only research to subagents without cluttering the main context.
@@ -26,6 +27,7 @@ agx-cli/
 │   ├── cli.py          # Entrypoint, REPL loop, prompt layout & slash commands
 │   ├── agent.py        # Core agent loop, tool execution & context compaction
 │   ├── router.py       # Multi-provider model routing & fallback logic
+│   ├── orchestrator.py # Code-driven Planner + Executor state machine
 │   ├── config.py       # Provider definitions & multi-tier API key resolution
 │   ├── safety.py       # Approval modes, path guards & unified diff previews
 │   ├── tools.py        # Workspace file, git, shell, search & web tools
@@ -36,7 +38,7 @@ agx-cli/
 │   ├── ui.py           # Terminal rendering, banners & interactive pickers
 │   ├── pacer.py        # Markdown streaming & syntax highlighting
 │   └── symlinks.py     # Dynamic skill & rules loader
-├── tests/              # 151 unit tests
+├── tests/              # 191 unit tests
 ├── install.sh          # Linux / macOS installer
 ├── install.ps1         # Windows PowerShell installer
 ├── pyproject.toml
@@ -107,6 +109,7 @@ Common ways to launch `agx`:
 agx                                 # Interactive session in current directory
 agx -w /path/to/project             # Target a specific workspace
 agx -m gemini --effort high         # Pick model and reasoning effort
+agx --planner gemini/gemini-3.8-flash-high --executor openai/gpt-oss-120b
 agx -y                              # Auto-approve mode (no prompts)
 agx -p "Inspect router.py"          # One-shot prompt
 agx -r                              # Resume last session
@@ -120,6 +123,9 @@ agx --remote                        # Start with Telegram bridge active
 | Command | Alias | Description |
 |---|---|---|
 | `/help` | `/h` | Show command reference |
+| `/plan <task>` | `/pl` | Run Orchestrator Mode (`PLAN → approval → EXECUTE → VERIFY`) |
+| `/orchestrator [cmd]` | `/orch` | View/configure Orchestrator Planner & Executor roles and fallbacks |
+| `/thinking [on\|off]` | | Toggle live reasoning stream |
 | `/model [id]` | `/mod` | Interactive model & effort selector (`↑/↓`, `←/→`) |
 | `/models` | `/mods` | List available models |
 | `/approval [mode]` | `/yolo`, `/safe` | Switch between `smart`, `auto`, and `strict` |
@@ -132,6 +138,9 @@ agx --remote                        # Start with Telegram bridge active
 | `/keys` | `/apikeys` | Show configured API keys (masked) |
 | `/key <prov> <val>` | | Save an API key to `~/.agx/keys.json` |
 | `/git [cmd]` | `/g` | Run local git commands (`status`, `diff`, `log`) |
+| `/github [cmd]` | `/gh` | List/view GitHub issues and PRs via `gh` CLI |
+| `/queue` | `/q` | Show pending queued prompts |
+| `/clear-queue` | `/cq` | Clear pending queued prompts |
 | `/test-loop [cmd]` | `/tdd` | Run tests and auto-fix failures in a loop |
 | `/sessions` | `/ses` | List saved sessions |
 | `/resume [id]` | `/res` | Resume a saved session |

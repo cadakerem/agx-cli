@@ -708,9 +708,10 @@ Active Workspace: {self.workspace}
             on_progress("Synthesizing technical context summary...")
 
         digest_tokens = len(conversation_digest) // 4
-        current_pin = getattr(self.router, "current_model", "") or ""
-        if current_pin and self.router.get_provider_for_model(current_pin) == "ollama":
-            summary_candidates = [current_pin]
+        from agx.router import resolve_local_ollama_model
+        local_ollama = resolve_local_ollama_model(self.router)
+        if local_ollama:
+            summary_candidates = [local_ollama]
         else:
             from agx.config import load_api_keys
             keys = load_api_keys(workspace=self.workspace)

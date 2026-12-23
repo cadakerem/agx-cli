@@ -36,7 +36,8 @@ class TestSafetyClassification(unittest.TestCase):
     def test_safe_command_detection(self):
         safe_cmds = [
             "git status -sb",
-            "git diff HEAD~1",
+            "git diff --stat",
+            "git diff --name-only",
             "git log -n 5 --oneline",
             "dir",
             "Get-ChildItem",
@@ -47,15 +48,22 @@ class TestSafetyClassification(unittest.TestCase):
             self.assertFalse(is_crit, f"Safe command was falsely flagged: {cmd}")
             self.assertEqual(risk, "LOW")
 
-        # Test runners can execute arbitrary repo code (e.g. conftest.py) and must require approval
+        # Test runners, tilde paths, git show, and content-showing git diff must require approval
         approval_cmds = [
             "pytest tests/",
             "npm run test",
             "python -m unittest",
+            "git diff HEAD~1",
+            "git diff /dev/null ~/.ssh/config",
+            "git diff /dev/null /etc/passwd",
+            "git show HEAD",
+            "git show HEAD:.env",
+            "ls ~/.ssh",
+            "dir ~/.agx",
         ]
         for cmd in approval_cmds:
             is_crit, risk, reason = is_critical_action("run_command", {"command": cmd})
-            self.assertTrue(is_crit, f"Executable test runner should require approval: {cmd}")
+            self.assertTrue(is_crit, f"Command should require approval: {cmd}")
             self.assertEqual(risk, "HIGH")
 
     def test_critical_file_overwrite(self):

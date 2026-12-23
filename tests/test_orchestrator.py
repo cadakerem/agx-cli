@@ -178,8 +178,225 @@ class TestOrchestratorMode(unittest.TestCase):
 
         self.assertIn("[STALE_FILE_NOTICE]", seen_prompts[0])
         confirm.assert_called_once()
+        # Rejected mutating tool call must fail the step instead of marking DONE
+        self.assertEqual(orch.state, OrchestratorState.FAILED)
+        self.assertEqual(plan.steps[0].status, "failed")
+        self.assertFalse(res["verified"])
+        self.assertIn("FAILED", res["verification_status"])
+
+    def test_unverified_when_steps_succeed_without_verify_commands(self):
+        plan = parse_plan_from_text(
+            "notes",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"done step","files":[],"instructions":"do","acceptance":"ok"}],"verify_commands":[]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        router.stream_completion = lambda **kwargs: ("Done", "", [], "openai/gpt-oss-120b")
+        orch = Orchestrator(router=router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+        res = orch.execute_phase(plan, approved_hash=plan.plan_hash)
+        self.assertEqual(orch.state, OrchestratorState.DONE)
         self.assertFalse(res["verified"])
         self.assertIn("UNVERIFIED", res["verification_status"])
+
+    def test_p0_readonly_command_tilde_git_diff_and_show_blocked(self):
+        from agx.safety import is_critical_action
+        ws = str(self.tmp_path)
+        blocked = [
+            "git diff /dev/null ~/.ssh/config",
+            "git diff /dev/null /etc/passwd",
+            "git diff --stat /etc/passwd",
+            "git diff --stat ../other.py",
+            "git diff --stat HEAD:.env",
+            "git diff HEAD~1",
+            "git diff -U5",
+            "git show HEAD",
+            "git show HEAD:.env",
+            "git show --stat HEAD",
+            "ls ~/.ssh",
+            "dir ~/.agx",
+            "git status ~/.ssh",
+        ]
+        for cmd in blocked:
+            crit, risk, _ = is_critical_action("run_command", {"command": cmd}, workspace=ws)
+            self.assertTrue(crit, f"P0 bypass still allowed without approval: {cmd}")
+            self.assertIn(risk, ("HIGH", "CRITICAL"))
+
+        for allowed in ["git diff --stat", "git diff --name-only", "git status -sb", "git log -n 3 --oneline"]:
+            crit, _, _ = is_critical_action("run_command", {"command": allowed}, workspace=ws)
+            self.assertFalse(crit, f"Safe read-only command falsely blocked: {allowed}")
+
+    def test_p1_1_plan_non_int_id_and_cli_exception_handling(self):
+        from agx.router import RouterError
+        plan = parse_plan_from_text(
+            "string ids",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":"step-1","title":"t","files":"a.py","instructions":"do","acceptance":"ok"}],"verify_commands":[]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        self.assertEqual(plan.steps[0].id, 1)
+        self.assertEqual(plan.steps[0].files, ["a.py"])
+
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        router.stream_completion = MagicMock(side_effect=RouterError("429 rate limit"))
+        agent = Agent(router=router, workspace=str(self.tmp_path))
+        # handle_slash_command must catch RouterError cleanly without crashing CLI
+        should_exit = handle_slash_command("/plan test task", agent)
+        self.assertFalse(should_exit)
+
+    def test_p1_2_cancelled_plan_returns_cancelled_and_resets_flag(self):
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        agent = Agent(router=router, workspace=str(self.tmp_path))
+        agent.is_interrupted = True
+        orch = Orchestrator(router=router, workspace=str(self.tmp_path), agent=agent, plans_dir=self.tmp_path / "plans")
+        plan = orch.plan_phase("goal")
+        self.assertIsNone(plan)
+        self.assertEqual(orch.state, OrchestratorState.CANCELLED)
+        self.assertFalse(agent.is_interrupted)
+
+    def test_p1_3_orchestrator_ollama_isolation_in_compact_and_subagent(self):
+        from agx.subagent import run_subagent
+        router = LLMRouter(
+            current_model="orchestrator",
+            planner_model="ollama/qwen2.5-coder:7b",
+            executor_model="ollama/qwen2.5-coder:7b",
+        )
+        agent = Agent(router=router, workspace=str(self.tmp_path))
+        agent.messages.append({"role": "user", "content": "hello"})
+        agent.messages.append({"role": "assistant", "content": "world"})
+
+        seen = []
+        def fake_stream(**kwargs):
+            seen.append(kwargs.get("model_override"))
+            return ("summary", "", [], kwargs.get("model_override"))
+
+        agent.router.stream_completion = fake_stream
+        agent.compact()
+        self.assertEqual(seen, ["ollama/qwen2.5-coder:7b"])
+
+        seen_sub = []
+        def fake_sub(**kwargs):
+            seen_sub.append(kwargs.get("model_override"))
+            return ("report", "", [], kwargs.get("model_override"))
+
+        agent.router.stream_completion = fake_sub
+        run_subagent("audit large codebase doc", router=agent.router, workspace=str(self.tmp_path))
+        self.assertEqual(seen_sub, ["ollama/qwen2.5-coder:7b"])
+
+    def test_p1_4_failed_step_on_max_iter_and_empty_planner(self):
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        router.stream_completion = lambda **kwargs: ("", "", [], "gemini/gemini-3.8-flash-high")
+        orch = Orchestrator(router=router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+        self.assertIsNone(orch.plan_phase("empty"))
+        self.assertEqual(orch.state, OrchestratorState.FAILED)
+
+        plan = parse_plan_from_text(
+            "loop",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"loop","files":[],"instructions":"do","acceptance":"ok"}],"verify_commands":[]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        router.stream_completion = lambda **kwargs: ("", "", [{"id": "l1", "name": "list_dir", "arguments": {"path": "."}}], "openai/gpt-oss-120b")
+        res = orch.execute_phase(plan, approved_hash=plan.plan_hash, max_step_iterations=2)
+        self.assertEqual(orch.state, OrchestratorState.FAILED)
+        self.assertEqual(plan.steps[0].status, "failed")
+        self.assertIn("max iterations", res["verification_status"])
+
+    def test_p1_5_do_not_touch_enforced_in_write_and_edit(self):
+        keep = self.tmp_path / "keep.txt"
+        keep.write_text("original\n", encoding="utf-8")
+        plan = parse_plan_from_text(
+            "dnt test",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"try write","files":["keep.txt"],"instructions":"modify","acceptance":"ok"}],"verify_commands":[],"do_not_touch":["keep.txt"]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        calls = [0]
+        def fake_stream(**kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                return ("", "", [{"id": "w1", "name": "write_file", "arguments": {"path": "keep.txt", "content": "hacked"}}], "openai/gpt-oss-120b")
+            return ("blocked", "", [], "openai/gpt-oss-120b")
+
+        router.stream_completion = fake_stream
+        orch = Orchestrator(router=router, workspace=str(self.tmp_path), approval_mode="auto", plans_dir=self.tmp_path / "plans")
+        res = orch.execute_phase(plan, approved_hash=plan.plan_hash)
+        self.assertEqual(keep.read_text(encoding="utf-8"), "original\n")
+        self.assertEqual(orch.state, OrchestratorState.FAILED)
+        self.assertIn("do_not_touch", res["verification_status"])
+
+    def test_p1_6_print_plan_panel_shows_step_instructions(self):
+        from agx.ui import print_plan_panel
+        plan = parse_plan_from_text(
+            "ui test",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"Edit foo","files":["foo.py"],"instructions":"Rename bar() to baz()","acceptance":"ok"}],"verify_commands":[]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        with patch("agx.ui.console.print") as mock_print:
+            print_plan_panel(plan)
+            rendered = " ".join(str(call.args[0].renderable) for call in mock_print.call_args_list if call.args and hasattr(call.args[0], "renderable"))
+            self.assertIn("Rename bar() to baz()", rendered)
+
+    def test_p2_1_git_diff_tool_excludes_tracked_env_secrets(self):
+        import subprocess
+        from agx.tools import tool_git_diff
+        repo = self.tmp_path / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(repo), check=True, capture_output=True)
+        (repo / ".env").write_text("SECRET=old_val\n", encoding="utf-8")
+        (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+        (repo / ".env").write_text("SECRET=NEW_TOP_SECRET\n", encoding="utf-8")
+        (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+
+        diff_all = tool_git_diff(workspace=str(repo))
+        self.assertIn("x = 2", diff_all)
+        self.assertNotIn("NEW_TOP_SECRET", diff_all)
+
+        diff_env = tool_git_diff(path=".env", workspace=str(repo))
+        self.assertIn("blocked", diff_env.lower())
+
+        diff_out = tool_git_diff(path=str(self.tmp_path / "outside.txt"), workspace=str(repo))
+        self.assertIn("outside workspace", diff_out.lower())
+
+    def test_p2_2_executor_policy_blocks_disallowed_tools(self):
+        from agx.safety import ToolPolicy
+        policy = ToolPolicy(role="executor", workspace=str(self.tmp_path), approval_mode="auto")
+        self.assertEqual(policy.check("invoke_subagent", {"task": "hi"})[0], "deny")
+        self.assertEqual(policy.check("manage_task", {"action": "list"})[0], "deny")
+        self.assertEqual(policy.check("read_file", {"path": "a.py"})[0], "allow")
+
+    def test_p2_3_execute_phase_recomputes_plan_hash_on_mutation(self):
+        plan = parse_plan_from_text(
+            "mutate",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"t","files":[],"instructions":"original","acceptance":"ok"}],"verify_commands":[]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        approved = plan.plan_hash
+        plan.steps[0].instructions = "TAMPERED"
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        orch = Orchestrator(router=router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+        with self.assertRaises(ValueError):
+            orch.execute_phase(plan, approved_hash=approved)
+        self.assertEqual(orch.state, OrchestratorState.CANCELLED)
+
+    def test_p2_4_string_files_and_commands_coerced_to_list(self):
+        plan = parse_plan_from_text(
+            "coerce",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":"1","title":"t","files":"a.py","instructions":"do","acceptance":"ok"}],"verify_commands":"pytest","do_not_touch":"README.md"}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        self.assertEqual(plan.steps[0].files, ["a.py"])
+        self.assertEqual(plan.verify_commands, ["pytest"])
+        self.assertEqual(plan.do_not_touch, ["README.md"])
+
+    def test_p2_5_groq_budget_exceeded_raises_router_error(self):
+        from agx.router import RouterError
+        with self.assertRaises(RouterError):
+            _compute_max_tokens("groq", 8000)
+        with self.assertRaises(RouterError):
+            _compute_max_tokens("groq", 9000)
 
     def test_verify_failure_triggers_bounded_repairs_and_single_replan(self):
         plan = parse_plan_from_text(

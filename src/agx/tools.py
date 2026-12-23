@@ -233,14 +233,44 @@ def tool_manage_task(action: str, task_id: Optional[str] = None, tail: int = 30)
 
     return f"Error: Unknown action '{action}'. Valid actions are 'list', 'status', 'logs', 'kill'."
 
+def _is_secret_path(rel_or_name: str) -> bool:
+    """Returns True if the basename or any segment matches secret globs."""
+    if not rel_or_name:
+        return False
+    norm = rel_or_name.replace("\\", "/")
+    parts = [part for part in norm.split("/") if part]
+    for part in parts:
+        pl = part.lower()
+        if any(fnmatch.fnmatch(pl, g.lower()) for g in _SEARCH_SECRET_GLOBS):
+            return True
+    return False
+
+
 def tool_git_diff(path: Optional[str] = None, staged: bool = False, workspace: Optional[str] = None) -> str:
-    """Inspects uncommitted git modifications against git HEAD."""
-    ws = Path(workspace).resolve() if workspace else Path.cwd()
+    """Inspects uncommitted git modifications against git HEAD, excluding sensitive/secret files."""
+    ws = Path(workspace).resolve() if workspace else Path.cwd().resolve()
     cmd = ["git", "diff", "--no-color"]
     if staged:
         cmd.append("--staged")
+
+    excludes: List[str] = []
+    for g in _SEARCH_SECRET_GLOBS:
+        excludes.extend([f":(exclude,glob){g}", f":(exclude,glob)**/{g}"])
+
     if path:
-        cmd.extend(["--", path])
+        try:
+            p = resolve_workspace_path(path, workspace=str(ws))
+        except ValueError as ve:
+            return f"Error: {ve}"
+        try:
+            rel_p = p.relative_to(ws)
+        except ValueError:
+            return f"Error: Path '{path}' is outside workspace."
+        if _is_secret_path(path) or _is_secret_path(rel_p.as_posix()) or _is_secret_path(p.name):
+            return f"Error: Access to sensitive/secret file diff ('{path}') is blocked."
+        cmd.extend(["--", rel_p.as_posix(), *excludes])
+    else:
+        cmd.extend(["--", ".", *excludes])
 
     try:
         proc = subprocess.run(
@@ -255,7 +285,23 @@ def tool_git_diff(path: Optional[str] = None, staged: bool = False, workspace: O
         if proc.returncode != 0:
             return f"Git diff error (exit code {proc.returncode}):\n{proc.stderr.strip()}"
 
-        diff = proc.stdout.strip()
+        raw_diff = proc.stdout.strip()
+        if raw_diff:
+            # Belt-and-suspenders: strip any section referencing a secret path
+            filtered_sections: List[str] = []
+            parts = re.split(r"(?m)^(?=diff --git )", raw_diff)
+            for sec in parts:
+                if not sec.strip():
+                    continue
+                first_line = sec.splitlines()[0]
+                m = re.match(r"^diff --git a/(.+?) b/(.+)$", first_line)
+                if m and (_is_secret_path(m.group(1)) or _is_secret_path(m.group(2))):
+                    continue
+                filtered_sections.append(sec.rstrip())
+            diff = "\n".join(filtered_sections).strip()
+        else:
+            diff = ""
+
         if not diff:
             scope = f" for '{path}'" if path else ""
             staged_label = "staged " if staged else "uncommitted "

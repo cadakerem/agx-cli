@@ -696,7 +696,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         if not arg:
             console.print("[yellow]Usage: /plan <task description>[/yellow]\n")
         else:
-            from agx.orchestrator import Orchestrator
+            from agx.orchestrator import Orchestrator, OrchestratorState
             orch = Orchestrator(
                 router=agent.router,
                 workspace=agent.workspace,
@@ -705,6 +705,7 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 agent=agent,
             )
             handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+            plan = None
             agent.is_busy = True
             try:
                 plan = orch.plan_phase(
@@ -716,15 +717,44 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                     on_tool_finish=handler.on_tool_finish,
                     on_route_selected=handler.on_route_selected,
                 )
+            except KeyboardInterrupt:
+                console.print("\n[yellow]✖ Plan cancelled by user.[/yellow]\n")
+            except Exception as e:
+                console.print(f"\n[bold red]Error during planning:[/bold red] {e}\n")
             finally:
                 agent.is_busy = False
-            handler.finish_turn()
-            print_plan_panel(plan)
-            if getattr(agent, "approval_mode", "smart") in ("auto", "yolo", "accept-all", "all"):
-                res = orch.execute_phase(plan, approved_hash=plan.plan_hash)
-                console.print(f"[bold cyan]● Orchestrator Result:[/bold cyan] {res['state']} • {res['verification_status']}\n")
+                handler.finish_turn()
+
+            if orch.state == OrchestratorState.CANCELLED:
+                console.print("[yellow]✖ Plan cancelled by user.[/yellow]\n")
+            elif orch.state != OrchestratorState.AWAIT_APPROVAL or not plan:
+                console.print("[bold red]✖ Planning failed (no executable plan produced).[/bold red]\n")
             else:
-                console.print(f"[dim]Plan saved ({plan.plan_hash}). Run interactively to approve & execute.[/dim]\n")
+                print_plan_panel(plan)
+                if getattr(agent, "approval_mode", "smart") in ("auto", "yolo", "accept-all", "all"):
+                    exec_handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+                    agent.is_busy = True
+                    try:
+                        res = orch.execute_phase(
+                            plan,
+                            approved_hash=plan.plan_hash,
+                            on_content=exec_handler.on_content,
+                            on_reasoning=exec_handler.on_reasoning,
+                            on_tool_start=exec_handler.on_tool_start,
+                            on_tool_delta=exec_handler.on_tool_delta,
+                            on_tool_finish=exec_handler.on_tool_finish,
+                            on_route_selected=exec_handler.on_route_selected,
+                        )
+                        console.print(f"[bold cyan]● Orchestrator Result:[/bold cyan] {res['state']} • {res['verification_status']}\n")
+                    except KeyboardInterrupt:
+                        console.print("\n[yellow]✖ Plan execution cancelled by user.[/yellow]\n")
+                    except Exception as e:
+                        console.print(f"\n[bold red]Error during plan execution:[/bold red] {e}\n")
+                    finally:
+                        agent.is_busy = False
+                        exec_handler.finish_turn()
+                else:
+                    console.print(f"[dim]Plan saved ({plan.plan_hash}). Run interactively to approve & execute.[/dim]\n")
     elif cmd == "/model":
         effort = None
         if not arg:
@@ -936,7 +966,7 @@ def run_interactive(agent: Agent):
                             lock.release()
                         console.print("[yellow]Agent is currently busy. Wait for the active turn to finish or run /stop first.[/yellow]\n")
                         continue
-                    from agx.orchestrator import Orchestrator
+                    from agx.orchestrator import Orchestrator, OrchestratorState
                     orch = Orchestrator(
                         router=agent.router,
                         workspace=agent.workspace,
@@ -945,9 +975,10 @@ def run_interactive(agent: Agent):
                         agent=agent,
                     )
                     plan = None
+                    handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
+                    plan_errored = False
                     try:
                         agent.is_busy = True
-                        handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
                         plan = orch.plan_phase(
                             goal=plan_arg,
                             on_content=handler.on_content,
@@ -958,14 +989,27 @@ def run_interactive(agent: Agent):
                             on_route_selected=handler.on_route_selected,
                             confirmation_handler=confirm_handler,
                         )
-                        handler.finish_turn()
+                    except KeyboardInterrupt:
+                        plan_errored = True
+                        console.print("\n[yellow]✖ Plan cancelled by user.[/yellow]\n")
+                    except Exception as e:
+                        plan_errored = True
+                        console.print(f"\n[bold red]Error during planning:[/bold red] {e}\n")
                     finally:
+                        handler.finish_turn()
                         agent.is_busy = False
                         if acquired:
                             lock.release()
 
-                    if not plan:
+                    if plan_errored:
                         continue
+                    if orch.state == OrchestratorState.CANCELLED:
+                        console.print("[yellow]✖ Plan cancelled by user.[/yellow]\n")
+                        continue
+                    if orch.state != OrchestratorState.AWAIT_APPROVAL or not plan:
+                        console.print("[bold red]✖ Planning failed (no executable plan produced).[/bold red]\n")
+                        continue
+
                     print_plan_panel(plan)
                     try:
                         choice = input(f"Approve plan [{plan.plan_hash}] for execution? [y/N]: ").strip().lower()
@@ -979,9 +1023,9 @@ def run_interactive(agent: Agent):
                     if lock is not None and not acquired:
                         console.print("[yellow]Agent became busy; plan execution deferred.[/yellow]\n")
                         continue
+                    exec_handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
                     try:
                         agent.is_busy = True
-                        exec_handler = UIStreamHandler(verbose_thought=getattr(agent, "verbose_thought", False))
                         res = orch.execute_phase(
                             plan,
                             approved_hash=plan.plan_hash,
@@ -993,9 +1037,13 @@ def run_interactive(agent: Agent):
                             on_route_selected=exec_handler.on_route_selected,
                             confirmation_handler=confirm_handler,
                         )
-                        exec_handler.finish_turn()
                         console.print(f"[bold cyan]● Orchestrator Result:[/bold cyan] {res['state']} • {res['verification_status']}\n")
+                    except KeyboardInterrupt:
+                        console.print("\n[yellow]✖ Plan execution cancelled by user.[/yellow]\n")
+                    except Exception as e:
+                        console.print(f"\n[bold red]Error during plan execution:[/bold red] {e}\n")
                     finally:
+                        exec_handler.finish_turn()
                         agent.is_busy = False
                         if acquired:
                             lock.release()

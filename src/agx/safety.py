@@ -98,7 +98,7 @@ CRITICAL_PATH_GLOBS = [
     "config.json",
 ]
 
-_SHELL_OPERATORS_RE = re.compile(r"[&|><;`$(){}\r\n*?\[\]]")
+_SHELL_OPERATORS_RE = re.compile(r"[&|><;`$(){}\r\n*?\[\]~]")
 
 _SAFE_LIST_FLAGS = {"-l", "-a", "-la", "-al", "-1", "--color", "/b", "/w", "-name"}
 
@@ -107,11 +107,12 @@ _GIT_FORBIDDEN_SUBSTRINGS = (
     "--work-tree", "--exec-path", "--upload-pack",
 )
 
+_GIT_DIFF_METADATA_FLAGS = {"--stat", "--name-only", "--name-status", "--shortstat", "--numstat"}
+
 _GIT_SAFE_FLAGS = {
     "status": {"-s", "--short", "-b", "--branch", "-sb", "-bs", "--porcelain", "-u", "--untracked-files"},
     "diff": {"--stat", "--name-only", "--name-status", "--staged", "--cached", "--no-color", "--shortstat", "--numstat", "--"},
     "log": {"--oneline", "--stat", "--name-only", "--name-status", "--no-color", "--graph", "--decorate", "--all", "-n"},
-    "show": {"--stat", "--name-only", "--name-status", "--no-color", "--oneline", "--"},
     "rev-parse": {"--short", "--abbrev-ref", "--is-inside-work-tree", "--show-toplevel"},
     "branch": {"--list", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--show-current", "--no-color"},
 }
@@ -123,6 +124,8 @@ def _matches_secret_glob(name_or_path: str) -> bool:
 
 
 def _is_within_workspace(raw_path: str, workspace: str) -> bool:
+    if not raw_path or "~" in raw_path or _matches_secret_glob(raw_path):
+        return False
     p, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
     if unsafe_reason or p is None:
         return False
@@ -147,7 +150,7 @@ def _is_safe_readonly_command(cmd: str, workspace: str = ".") -> bool:
         return False
 
     clean_tokens = [t.strip('"').strip("'") if os.name == "nt" else t for t in tokens]
-    if any(_matches_secret_glob(tok) for tok in clean_tokens):
+    if any(_matches_secret_glob(tok) or "~" in tok for tok in clean_tokens):
         return False
 
     base = Path(clean_tokens[0]).name.lower()
@@ -179,6 +182,8 @@ def _is_safe_readonly_command(cmd: str, workspace: str = ".") -> bool:
         allowed_flags = _GIT_SAFE_FLAGS[sub]
         after_double_dash = False
         expect_int = False
+        has_diff_metadata = False
+        diff_ref_count = 0
         for tok in sub_args:
             if expect_int:
                 if not tok.isdigit():
@@ -192,6 +197,10 @@ def _is_safe_readonly_command(cmd: str, workspace: str = ".") -> bool:
                 if tok not in allowed_flags:
                     return False
                 continue
+            if sub == "rev-parse":
+                if tok in allowed_flags or tok == "HEAD":
+                    continue
+                return False
             if not after_double_dash and tok == "--":
                 after_double_dash = True
                 continue
@@ -199,12 +208,64 @@ def _is_safe_readonly_command(cmd: str, workspace: str = ".") -> bool:
                 if tok in allowed_flags:
                     if sub == "log" and tok == "-n":
                         expect_int = True
+                    if sub == "diff" and tok in _GIT_DIFF_METADATA_FLAGS:
+                        has_diff_metadata = True
                     continue
                 if sub == "log" and re.fullmatch(r"-n?\d+", tok):
                     continue
-                if sub == "diff" and re.fullmatch(r"-U\d+", tok):
-                    continue
                 return False
+
+            # Positional arguments
+            if sub == "diff":
+                if (
+                    ":" in tok
+                    or "~" in tok
+                    or tok.startswith(("/", "\\"))
+                    or tok == ".."
+                    or "../" in tok
+                    or "..\\" in tok
+                    or _matches_secret_glob(tok)
+                ):
+                    return False
+                if after_double_dash:
+                    if not _is_within_workspace(tok, workspace):
+                        return False
+                else:
+                    looks_like_ref = bool(
+                        re.fullmatch(r"[A-Za-z0-9_.\-]+(?:\.\.\.?[A-Za-z0-9_.\-]+)?", tok)
+                        and tok != ".."
+                        and "/" not in tok
+                        and "\\" not in tok
+                    )
+                    if looks_like_ref and diff_ref_count == 0 and not (Path(workspace) / tok).exists():
+                        diff_ref_count += 1
+                    else:
+                        if not _is_within_workspace(tok, workspace):
+                            return False
+            elif sub == "status":
+                if not _is_within_workspace(tok, workspace):
+                    return False
+            elif sub == "log":
+                if (
+                    ":" in tok
+                    or "~" in tok
+                    or tok.startswith(("/", "\\"))
+                    or tok == ".."
+                    or "../" in tok
+                    or "..\\" in tok
+                    or _matches_secret_glob(tok)
+                ):
+                    return False
+                if after_double_dash:
+                    if not _is_within_workspace(tok, workspace):
+                        return False
+                else:
+                    if not re.fullmatch(r"[A-Za-z0-9_.\-/]+", tok):
+                        return False
+                    if (Path(workspace) / tok).exists() and not _is_within_workspace(tok, workspace):
+                        return False
+        if sub == "diff" and not has_diff_metadata:
+            return False
         return not expect_int
 
     return False
@@ -214,17 +275,71 @@ ROLE_ALLOWED_TOOLS: Dict[str, Optional[set]] = {
     "main": None,
     "subagent": {"read_file", "list_dir", "search_files", "search_web", "fetch_url"},
     "planner": {"read_file", "list_dir", "search_files", "git_diff", "search_web", "fetch_url", "update_steps"},
-    "executor": None,
+    "executor": {"read_file", "write_file", "edit_file", "run_command", "git_diff", "list_dir", "search_files", "update_steps"},
 }
+
+
+def _matches_do_not_touch(raw_path: str, workspace: str, do_not_touch: list) -> Optional[str]:
+    """Returns the matching do_not_touch rule if raw_path hits a protected file/dir/glob."""
+    if not raw_path or not do_not_touch:
+        return None
+    p, unsafe_reason = normalize_path_and_check_unsafe(raw_path, workspace=workspace)
+    if unsafe_reason or p is None:
+        return None
+    ws_resolved = Path(workspace).resolve()
+    try:
+        p_resolved = p.resolve()
+    except Exception:
+        p_resolved = p
+    try:
+        rel_posix = p_resolved.relative_to(ws_resolved).as_posix()
+    except Exception:
+        rel_posix = ""
+    norm_raw = raw_path.replace("\\", "/").lstrip("./")
+    p_name = p_resolved.name
+
+    for rule in do_not_touch:
+        r = str(rule).strip()
+        if not r:
+            continue
+        r_norm = r.replace("\\", "/").lstrip("./")
+        r_p, _ = normalize_path_and_check_unsafe(r, workspace=workspace)
+        if r_p is not None:
+            try:
+                r_resolved = r_p.resolve()
+                if p_resolved == r_resolved:
+                    return r
+                if r_resolved.is_dir():
+                    try:
+                        p_resolved.relative_to(r_resolved)
+                        return r
+                    except ValueError:
+                        pass
+            except Exception:
+                pass
+        if (
+            (rel_posix and fnmatch.fnmatch(rel_posix.lower(), r_norm.lower()))
+            or fnmatch.fnmatch(p_name.lower(), r_norm.lower())
+            or fnmatch.fnmatch(norm_raw.lower(), r_norm.lower())
+        ):
+            return r
+    return None
 
 
 class ToolPolicy:
     """Unified runtime tool authorization gate shared across main agent, sub-agents, planner, and executor."""
 
-    def __init__(self, role: str = "main", workspace: str = ".", approval_mode: str = "smart"):
+    def __init__(
+        self,
+        role: str = "main",
+        workspace: str = ".",
+        approval_mode: str = "smart",
+        do_not_touch: Optional[list] = None,
+    ):
         self.role = (role or "main").lower().strip()
         self.workspace = workspace
         self.approval_mode = (approval_mode or "smart").lower().strip()
+        self.do_not_touch = [str(d).strip() for d in (do_not_touch or []) if str(d).strip()]
 
     def check(self, name: str, args: Dict[str, Any]) -> Tuple[str, str, str]:
         """Returns (decision, risk_level, reason) where decision is 'allow' | 'approve' | 'deny'."""
@@ -233,6 +348,12 @@ class ToolPolicy:
         allowed = ROLE_ALLOWED_TOOLS.get(self.role)
         if allowed is not None and name not in allowed:
             return ("deny", "HIGH", f"Tool '{name}' is strictly disallowed for role '{self.role}'.")
+
+        if self.do_not_touch and name in ("write_file", "edit_file"):
+            raw_path = str(args.get("path") or "").strip()
+            matched = _matches_do_not_touch(raw_path, self.workspace, self.do_not_touch)
+            if matched:
+                return ("deny", "HIGH", f"Path '{raw_path}' is protected by plan do_not_touch ('{matched}').")
 
         if self.role == "subagent":
             if name in ("read_file", "list_dir", "search_files"):

@@ -30,11 +30,44 @@ def _compute_max_tokens(provider: str, est_input_tokens: int) -> int:
     if provider == "groq":
         hard_budget = 8000 - est_input_tokens
         if hard_budget <= 0:
-            return 1
+            raise RouterError(
+                f"Estimated input ({est_input_tokens} tokens) exceeds Groq 8000 TPM budget."
+            )
         soft_budget = 7950 - est_input_tokens
         effective = soft_budget if soft_budget > 0 else hard_budget
         return min(4096, max(1, min(hard_budget, effective)))
     return 8192
+
+
+def resolve_local_ollama_model(router: Any) -> Optional[str]:
+    """Returns the local Ollama model to pin if the router is operating in local-only Ollama mode."""
+    if router is None:
+        return None
+    get_prov = getattr(router, "get_provider_for_model", None)
+    if not callable(get_prov):
+        return None
+    current = getattr(router, "current_model", None)
+    if not isinstance(current, str) or not current.strip():
+        return None
+    try:
+        if current == "orchestrator":
+            planner = getattr(router, "planner_model", None)
+            executor = getattr(router, "executor_model", None)
+            if (
+                isinstance(planner, str)
+                and isinstance(executor, str)
+                and planner.strip()
+                and executor.strip()
+                and get_prov(planner) == "ollama"
+                and get_prov(executor) == "ollama"
+            ):
+                return executor
+            return None
+        if get_prov(current) == "ollama":
+            return current
+    except Exception:
+        return None
+    return None
 
 
 _ALLOWED_MSG_KEYS = {"role", "content", "name", "tool_calls", "tool_call_id"}
@@ -99,6 +132,9 @@ class LLMRouter:
         if persist:
             save_orchestrator_config(cfg)
         return cfg
+
+    def get_local_ollama_model(self) -> Optional[str]:
+        return resolve_local_ollama_model(self)
 
     def get_role_models(self, role: str) -> List[str]:
         """Returns [primary, *explicit_fallbacks] for 'planner' or 'executor', isolating local Ollama."""

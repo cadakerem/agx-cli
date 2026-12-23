@@ -45,6 +45,28 @@ PLANNER_TOOL_SCHEMAS = [s for s in TOOL_SCHEMAS if s["function"]["name"] in PLAN
 EXECUTOR_TOOL_SCHEMAS = [s for s in TOOL_SCHEMAS if s["function"]["name"] in EXECUTOR_TOOL_NAMES]
 
 
+def _coerce_str_list(val: Any) -> List[str]:
+    if val is None:
+        return []
+    if isinstance(val, str):
+        s = val.strip()
+        return [s] if s else []
+    if isinstance(val, (list, tuple, set)):
+        return [str(x).strip() for x in val if str(x).strip()]
+    s = str(val).strip()
+    return [s] if s else []
+
+
+def _parse_step_id(raw_id: Any, default_id: int = 1) -> int:
+    if isinstance(raw_id, bool) or raw_id is None:
+        return int(default_id)
+    try:
+        return int(raw_id)
+    except (ValueError, TypeError):
+        m = re.search(r"\d+", str(raw_id))
+        return int(m.group(0)) if m else int(default_id)
+
+
 @dataclass
 class PlanStep:
     id: int
@@ -67,9 +89,9 @@ class PlanStep:
     @staticmethod
     def from_dict(data: Dict[str, Any], default_id: int = 1) -> "PlanStep":
         return PlanStep(
-            id=int(data.get("id", default_id)),
+            id=_parse_step_id(data.get("id", default_id), default_id=default_id),
             title=str(data.get("title") or f"Step {default_id}").strip(),
-            files=[str(f).strip() for f in (data.get("files") or []) if str(f).strip()],
+            files=_coerce_str_list(data.get("files")),
             instructions=str(data.get("instructions") or "").strip(),
             acceptance=str(data.get("acceptance") or "").strip(),
             status=str(data.get("status") or "pending").strip(),
@@ -133,8 +155,8 @@ class ExecutionPlan:
             goal=str(data.get("goal") or "").strip(),
             summary=str(data.get("summary") or "").strip(),
             steps=steps,
-            verify_commands=[str(c).strip() for c in (data.get("verify_commands") or []) if str(c).strip()],
-            do_not_touch=[str(d).strip() for d in (data.get("do_not_touch") or []) if str(d).strip()],
+            verify_commands=_coerce_str_list(data.get("verify_commands")),
+            do_not_touch=_coerce_str_list(data.get("do_not_touch")),
             raw_plan_text=str(data.get("raw_plan_text") or ""),
             file_hashes=dict(data.get("file_hashes") or {}),
             plan_hash=str(data.get("plan_hash") or ""),
@@ -188,7 +210,20 @@ def _extract_json_block(text: str) -> Optional[Dict[str, Any]]:
 
 
 def parse_plan_from_text(goal: str, text: str, workspace: str = ".") -> ExecutionPlan:
-    parsed = _extract_json_block(text)
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return ExecutionPlan(
+            goal=goal.strip(),
+            summary="",
+            steps=[],
+            verify_commands=[],
+            do_not_touch=[],
+            raw_plan_text="",
+            file_hashes={},
+            plan_hash="",
+        )
+
+    parsed = _extract_json_block(clean_text)
     if parsed is not None:
         steps = [
             PlanStep.from_dict(s, default_id=idx)
@@ -196,14 +231,11 @@ def parse_plan_from_text(goal: str, text: str, workspace: str = ".") -> Executio
             if isinstance(s, dict)
         ]
         summary = str(parsed.get("summary") or "").strip()
-        verify_commands = [str(c).strip() for c in (parsed.get("verify_commands") or []) if str(c).strip()]
-        do_not_touch = [str(d).strip() for d in (parsed.get("do_not_touch") or []) if str(d).strip()]
-        if not steps:
-            steps = [PlanStep(id=1, title="Execute task", instructions=summary or goal)]
+        verify_commands = _coerce_str_list(parsed.get("verify_commands"))
+        do_not_touch = _coerce_str_list(parsed.get("do_not_touch"))
     else:
-        clean_text = (text or "").strip()
-        summary = clean_text[:300] if clean_text else goal
-        steps = [PlanStep(id=1, title="Execute plan", instructions=clean_text or goal)]
+        summary = clean_text[:300]
+        steps = [PlanStep(id=1, title="Execute plan", instructions=clean_text)]
         verify_commands = []
         do_not_touch = []
 
@@ -220,7 +252,7 @@ def parse_plan_from_text(goal: str, text: str, workspace: str = ".") -> Executio
         steps=steps,
         verify_commands=verify_commands,
         do_not_touch=do_not_touch,
-        raw_plan_text=(text or "").strip(),
+        raw_plan_text=clean_text,
         file_hashes=file_hashes,
     )
     plan.plan_hash = plan.compute_hash()
@@ -285,6 +317,11 @@ class Orchestrator:
     def _cancelled(self) -> bool:
         return bool(self.is_interrupted or (self.agent is not None and getattr(self.agent, "is_interrupted", False)))
 
+    def _clear_cancel_flag(self) -> None:
+        self.is_interrupted = False
+        if self.agent is not None and hasattr(self.agent, "is_interrupted"):
+            self.agent.is_interrupted = False
+
     def _run_role_loop(
         self,
         role: str,
@@ -299,16 +336,23 @@ class Orchestrator:
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         confirmation_handler: Optional[Callable[[str, Dict[str, Any], str, str], bool]] = None,
-    ) -> str:
+    ) -> tuple[str, Dict[str, Any]]:
         role_models = self.router.get_role_models(role)
         primary_model = role_models[0]
         fallbacks = role_models[1:]
         final_text = ""
+        meta: Dict[str, Any] = {
+            "status": "ok",
+            "exhausted_iterations": False,
+            "blocked_tools": [],
+            "rejected_tools": [],
+        }
 
         for _ in range(max_iterations):
             if self._cancelled():
                 self.state = OrchestratorState.CANCELLED
-                return "(Cancelled by user)"
+                meta["status"] = "cancelled"
+                return "", meta
 
             content, reasoning, tool_calls, _used = self.router.stream_completion(
                 messages=messages,
@@ -321,6 +365,11 @@ class Orchestrator:
                 fallback_models=fallbacks,
                 should_cancel=self._cancelled,
             )
+
+            if self._cancelled():
+                self.state = OrchestratorState.CANCELLED
+                meta["status"] = "cancelled"
+                return "", meta
 
             assistant_msg: Dict[str, Any] = {"role": "assistant", "content": content or None}
             if content:
@@ -350,7 +399,8 @@ class Orchestrator:
                 for tc in tool_calls:
                     if self._cancelled():
                         self.state = OrchestratorState.CANCELLED
-                        return "(Cancelled by user)"
+                        meta["status"] = "cancelled"
+                        return "", meta
 
                     name = tc["name"]
                     args = tc["arguments"]
@@ -359,6 +409,7 @@ class Orchestrator:
                     decision, risk, reason = policy.check(name, args)
                     if decision == "deny":
                         msg = f"Error: {reason}"
+                        meta["blocked_tools"].append(f"{name}: {reason}")
                         if on_tool_finish:
                             on_tool_finish(name, msg)
                         messages.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": msg})
@@ -371,6 +422,7 @@ class Orchestrator:
                         )
                         if not c_handler(name, args, reason, risk):
                             cancel_msg = f"⚠️ SAFETY CANCELLED: Action rejected by user ('{reason}')."
+                            meta["rejected_tools"].append(f"{name}: {reason}")
                             if on_tool_finish:
                                 on_tool_finish(name, cancel_msg)
                             messages.append({"role": "tool", "tool_call_id": call_id, "name": name, "content": cancel_msg})
@@ -393,8 +445,11 @@ class Orchestrator:
                             "name": rem_tc["name"],
                             "content": "⚠️ Tool execution aborted before completion.",
                         })
+        else:
+            meta["exhausted_iterations"] = True
+            meta["status"] = "failed"
 
-        return final_text
+        return final_text, meta
 
     def plan_phase(
         self,
@@ -407,14 +462,20 @@ class Orchestrator:
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         confirmation_handler: Optional[Callable[[str, Dict[str, Any], str, str], bool]] = None,
-    ) -> ExecutionPlan:
+    ) -> Optional[ExecutionPlan]:
+        if self._cancelled():
+            self.state = OrchestratorState.CANCELLED
+            self.active_plan = None
+            self._clear_cancel_flag()
+            return None
+
         self.state = OrchestratorState.PLAN
         policy = ToolPolicy(role="planner", workspace=self.workspace, approval_mode=self.approval_mode)
         messages = [
             {"role": "system", "content": PLANNER_SYSTEM_PROMPT.format(workspace=self.workspace)},
             {"role": "user", "content": goal},
         ]
-        plan_text = self._run_role_loop(
+        plan_text, meta = self._run_role_loop(
             role="planner",
             messages=messages,
             schemas=PLANNER_TOOL_SCHEMAS,
@@ -428,7 +489,22 @@ class Orchestrator:
             on_route_selected=on_route_selected,
             confirmation_handler=confirmation_handler,
         )
+        if meta["status"] == "cancelled" or self._cancelled():
+            self.state = OrchestratorState.CANCELLED
+            self.active_plan = None
+            self._clear_cancel_flag()
+            return None
+        if meta["exhausted_iterations"] or not (plan_text or "").strip():
+            self.state = OrchestratorState.FAILED
+            self.active_plan = None
+            return None
+
         plan = parse_plan_from_text(goal, plan_text, workspace=self.workspace)
+        if not plan.steps:
+            self.state = OrchestratorState.FAILED
+            self.active_plan = None
+            return None
+
         plan.save(self.plan_file)
         self.active_plan = plan
         self.state = OrchestratorState.AWAIT_APPROVAL
@@ -503,13 +579,19 @@ class Orchestrator:
         on_route_selected: Optional[Callable[[str, str], None]] = None,
         confirmation_handler: Optional[Callable[[str, Dict[str, Any], str, str], bool]] = None,
     ) -> Dict[str, Any]:
-        if approved_hash != plan.plan_hash:
+        actual_hash = plan.compute_hash()
+        if not approved_hash or approved_hash != actual_hash or (plan.plan_hash and plan.plan_hash != actual_hash):
             self.state = OrchestratorState.CANCELLED
             raise ValueError("Plan approval hash mismatch")
 
         self.active_plan = plan
         self.state = OrchestratorState.EXECUTE
-        exec_policy = ToolPolicy(role="executor", workspace=self.workspace, approval_mode=self.approval_mode)
+        exec_policy = ToolPolicy(
+            role="executor",
+            workspace=self.workspace,
+            approval_mode=self.approval_mode,
+            do_not_touch=plan.do_not_touch,
+        )
         planner_policy = ToolPolicy(role="planner", workspace=self.workspace, approval_mode=self.approval_mode)
 
         dnt_block = "\n".join(f"- {d}" for d in plan.do_not_touch) if plan.do_not_touch else "- (none)"
@@ -518,6 +600,7 @@ class Orchestrator:
         for step in plan.steps:
             if self._cancelled():
                 self.state = OrchestratorState.CANCELLED
+                self._clear_cancel_flag()
                 return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
 
             stale_notice = self._stale_file_notice(step, plan)
@@ -536,7 +619,7 @@ class Orchestrator:
                 {"role": "system", "content": EXECUTOR_SYSTEM_PROMPT.format(workspace=self.workspace)},
                 {"role": "user", "content": step_prompt},
             ]
-            step_out = self._run_role_loop(
+            step_out, step_meta = self._run_role_loop(
                 role="executor",
                 messages=executor_messages,
                 schemas=EXECUTOR_TOOL_SCHEMAS,
@@ -550,11 +633,29 @@ class Orchestrator:
                 on_route_selected=on_route_selected,
                 confirmation_handler=confirmation_handler,
             )
-            if self._cancelled():
+            if step_meta["status"] == "cancelled" or self._cancelled():
                 step.status = "cancelled"
                 plan.save(self.plan_file)
                 self.state = OrchestratorState.CANCELLED
+                self._clear_cancel_flag()
                 return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
+
+            mutating_blocked = [
+                x for x in (step_meta["rejected_tools"] + step_meta["blocked_tools"])
+                if x.split(":", 1)[0].strip() in ("write_file", "edit_file", "run_command")
+            ]
+            if step_meta["exhausted_iterations"] or mutating_blocked:
+                step.status = "failed"
+                plan.save(self.plan_file)
+                self.state = OrchestratorState.FAILED
+                reason = "max iterations reached" if step_meta["exhausted_iterations"] else "; ".join(mutating_blocked)
+                step_reports.append(f"Step {step.id} ({step.title}): FAILED ({reason})")
+                return {
+                    "state": self.state.value,
+                    "verified": False,
+                    "verification_status": f"FAILED (Step {step.id}: {reason})",
+                    "steps": step_reports,
+                }
 
             step.status = "done"
             step_reports.append(f"Step {step.id} ({step.title}): {step_out.strip()[:200]}")
@@ -578,6 +679,7 @@ class Orchestrator:
                 break
             if verify_res["status"] == "CANCELLED":
                 self.state = OrchestratorState.CANCELLED
+                self._clear_cancel_flag()
                 return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
 
             fix_guidance = f"Fix the failure for command `{verify_res['command']}`."
@@ -596,7 +698,7 @@ class Orchestrator:
                         ),
                     },
                 ]
-                fix_guidance = self._run_role_loop(
+                fix_guidance, replan_meta = self._run_role_loop(
                     role="planner",
                     messages=replan_msgs,
                     schemas=PLANNER_TOOL_SCHEMAS,
@@ -610,6 +712,10 @@ class Orchestrator:
                     on_route_selected=on_route_selected,
                     confirmation_handler=confirmation_handler,
                 )
+                if replan_meta["status"] == "cancelled" or self._cancelled():
+                    self.state = OrchestratorState.CANCELLED
+                    self._clear_cancel_flag()
+                    return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
 
             repair_msgs = [
                 {"role": "system", "content": EXECUTOR_SYSTEM_PROMPT.format(workspace=self.workspace)},
@@ -623,7 +729,7 @@ class Orchestrator:
                     ),
                 },
             ]
-            self._run_role_loop(
+            _, repair_meta = self._run_role_loop(
                 role="executor",
                 messages=repair_msgs,
                 schemas=EXECUTOR_TOOL_SCHEMAS,
@@ -637,6 +743,10 @@ class Orchestrator:
                 on_route_selected=on_route_selected,
                 confirmation_handler=confirmation_handler,
             )
+            if repair_meta["status"] == "cancelled" or self._cancelled():
+                self.state = OrchestratorState.CANCELLED
+                self._clear_cancel_flag()
+                return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
             verify_res = self._run_verify_commands(plan.verify_commands, exec_policy, confirmation_handler=confirmation_handler)
 
         if verify_res["status"] == "PASSED":
@@ -644,6 +754,7 @@ class Orchestrator:
             return {"state": self.state.value, "verified": True, "verification_status": "PASSED", "steps": step_reports}
         if verify_res["status"] == "CANCELLED":
             self.state = OrchestratorState.CANCELLED
+            self._clear_cancel_flag()
             return {"state": self.state.value, "verified": False, "verification_status": "CANCELLED", "steps": step_reports}
 
         self.state = OrchestratorState.FAILED

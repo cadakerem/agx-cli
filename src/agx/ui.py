@@ -438,6 +438,9 @@ def print_plan_panel(plan: Any):
     for s in plan.steps:
         files_str = f" [dim]({rich_escape(', '.join(s.files))})[/dim]" if s.files else ""
         lines.append(f"  {s.id}. [bold]{rich_escape(s.title)}[/bold]{files_str}")
+        if getattr(s, "instructions", ""):
+            for inst_line in str(s.instructions).strip().splitlines():
+                lines.append(f"     [white]{rich_escape(inst_line)}[/white]")
         if s.acceptance:
             lines.append(f"     [dim]Acceptance: {rich_escape(s.acceptance)}[/dim]")
 

@@ -279,6 +279,23 @@ ROLE_ALLOWED_TOOLS: Dict[str, Optional[set]] = {
 }
 
 
+def _is_path_under_dir(child: Path, parent: Path) -> bool:
+    """Component-aware check whether child equals or resides inside parent (case-insensitive on Windows)."""
+    if os.name == "nt":
+        c_cmp = Path(str(child).lower())
+        p_cmp = Path(str(parent).lower())
+    else:
+        c_cmp = child
+        p_cmp = parent
+    if c_cmp == p_cmp:
+        return True
+    try:
+        c_cmp.relative_to(p_cmp)
+        return True
+    except ValueError:
+        return False
+
+
 def _matches_do_not_touch(raw_path: str, workspace: str, do_not_touch: list) -> Optional[str]:
     """Returns the matching do_not_touch rule if raw_path hits a protected file/dir/glob."""
     if not raw_path or not do_not_touch:
@@ -295,34 +312,179 @@ def _matches_do_not_touch(raw_path: str, workspace: str, do_not_touch: list) -> 
         rel_posix = p_resolved.relative_to(ws_resolved).as_posix()
     except Exception:
         rel_posix = ""
-    norm_raw = raw_path.replace("\\", "/").lstrip("./")
+    norm_raw = raw_path.replace("\\", "/").lstrip("./").rstrip("/")
     p_name = p_resolved.name
 
     for rule in do_not_touch:
         r = str(rule).strip()
         if not r:
             continue
+        r_is_dir_hint = r.endswith("/") or r.endswith("\\")
         r_norm = r.replace("\\", "/").lstrip("./")
-        r_p, _ = normalize_path_and_check_unsafe(r, workspace=workspace)
-        if r_p is not None:
+        r_norm_stripped = r_norm.rstrip("/")
+        has_wildcards = any(ch in r_norm_stripped for ch in "*?[")
+        r_p, _ = normalize_path_and_check_unsafe(r_norm_stripped or r, workspace=workspace)
+        if r_p is not None and not has_wildcards:
             try:
                 r_resolved = r_p.resolve()
-                if p_resolved == r_resolved:
+                if _is_path_under_dir(p_resolved, r_resolved):
                     return r
-                if r_resolved.is_dir():
-                    try:
-                        p_resolved.relative_to(r_resolved)
-                        return r
-                    except ValueError:
-                        pass
             except Exception:
                 pass
+        if r_is_dir_hint and not has_wildcards and rel_posix:
+            rp_l = rel_posix.lower()
+            rn_l = r_norm_stripped.lower()
+            if rn_l and (rp_l == rn_l or rp_l.startswith(rn_l + "/")):
+                return r
         if (
-            (rel_posix and fnmatch.fnmatch(rel_posix.lower(), r_norm.lower()))
-            or fnmatch.fnmatch(p_name.lower(), r_norm.lower())
-            or fnmatch.fnmatch(norm_raw.lower(), r_norm.lower())
+            (rel_posix and fnmatch.fnmatch(rel_posix.lower(), r_norm_stripped.lower()))
+            or fnmatch.fnmatch(p_name.lower(), r_norm_stripped.lower())
+            or fnmatch.fnmatch(norm_raw.lower(), r_norm_stripped.lower())
         ):
             return r
+    return None
+
+
+_DNT_REDIRECTION_RE = re.compile(r"(?:[0-9&*]?)>>?\|?\s*([^\s;&|<>()\"']+|\"[^\"]+\"|'[^']+')")
+_DNT_SEGMENT_SPLIT_RE = re.compile(r"[;\r\n]|&&|\|\||\|")
+_DNT_MUTATING_CMDS = {
+    "tee", "touch", "rm", "del", "erase", "unlink", "rmdir", "rd", "truncate",
+    "shred", "chmod", "chown", "attrib", "mv", "move", "rename", "ren",
+    "set-content", "sc", "add-content", "ac", "out-file", "clear-content", "clc",
+    "remove-item", "ri", "move-item", "mi", "rename-item", "rni", "new-item", "ni",
+}
+_DNT_COPY_CMDS = {"cp", "copy", "copy-item"}
+_DNT_PS_PATH_FLAGS = {"-path", "-literalpath", "-destination", "-filepath"}
+_DNT_INLINE_RUNNERS = {"python", "python3", "py", "node", "bash", "sh", "zsh", "pwsh", "powershell"}
+_DNT_INLINE_WRITE_RE = re.compile(
+    r"(write_text|write_bytes|open\s*\(|writeFile|unlink|remove|rename|replace|shutil\.|set-content|add-content|out-file|clear-content|remove-item|>>?)",
+    re.IGNORECASE,
+)
+
+
+def _strip_quotes(tok: str) -> str:
+    t = (tok or "").strip()
+    if len(t) >= 2 and ((t[0] == '"' and t[-1] == '"') or (t[0] == "'" and t[-1] == "'")):
+        return t[1:-1]
+    return t
+
+
+def _command_touches_do_not_touch(cmd: str, workspace: str, do_not_touch: list) -> Optional[str]:
+    """Best-effort guard blocking shell redirections and mutating commands targeting do_not_touch paths."""
+    if not cmd or not do_not_touch:
+        return None
+
+    # 1. Shell redirections (>, >>, 1>, 2>, >|, etc.)
+    for m in _DNT_REDIRECTION_RE.finditer(cmd):
+        target = _strip_quotes(m.group(1))
+        if not target or target.startswith("&"):
+            continue
+        matched = _matches_do_not_touch(target, workspace, do_not_touch)
+        if matched:
+            return matched
+
+    # 2. Mutating shell / PowerShell commands per pipeline/command segment
+    for seg in _DNT_SEGMENT_SPLIT_RE.split(cmd):
+        seg_s = seg.strip()
+        if not seg_s:
+            continue
+        try:
+            tokens = shlex.split(seg_s, posix=(os.name != "nt"))
+        except ValueError:
+            tokens = seg_s.split()
+        if not tokens:
+            continue
+        clean = [_strip_quotes(t) for t in tokens]
+        base = Path(clean[0]).name.lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        args = clean[1:]
+
+        if base in _DNT_MUTATING_CMDS:
+            idx = 0
+            while idx < len(args):
+                tok = args[idx]
+                tl = tok.lower()
+                if tl in _DNT_PS_PATH_FLAGS and idx + 1 < len(args):
+                    matched = _matches_do_not_touch(args[idx + 1], workspace, do_not_touch)
+                    if matched:
+                        return matched
+                    idx += 2
+                    continue
+                if tok.startswith("-") or (base in {"del", "erase", "rmdir", "rd", "ren", "rename", "move", "attrib"} and tok.startswith("/")):
+                    if "=" in tok:
+                        val = _strip_quotes(tok.split("=", 1)[1])
+                        matched = _matches_do_not_touch(val, workspace, do_not_touch)
+                        if matched:
+                            return matched
+                    idx += 1
+                    continue
+                matched = _matches_do_not_touch(tok, workspace, do_not_touch)
+                if matched:
+                    return matched
+                idx += 1
+            continue
+
+        if base in _DNT_COPY_CMDS:
+            pos_args = []
+            idx = 0
+            while idx < len(args):
+                tok = args[idx]
+                tl = tok.lower()
+                if tl == "-destination" and idx + 1 < len(args):
+                    matched = _matches_do_not_touch(args[idx + 1], workspace, do_not_touch)
+                    if matched:
+                        return matched
+                    idx += 2
+                    continue
+                if tok.startswith("-") or (base == "copy" and tok.startswith("/")):
+                    idx += 1
+                    continue
+                pos_args.append(tok)
+                idx += 1
+            # For cp/copy, only check destination(s) so reading/backing up a protected file stays allowed
+            if len(pos_args) >= 2:
+                matched = _matches_do_not_touch(pos_args[-1], workspace, do_not_touch)
+                if matched:
+                    return matched
+            continue
+
+        if base in {"sed", "perl"}:
+            has_inplace = any(t == "-i" or t.startswith("-i") or t == "--in-place" or t.startswith("--in-place=") for t in args)
+            if has_inplace:
+                for tok in args:
+                    if tok.startswith("-"):
+                        continue
+                    matched = _matches_do_not_touch(tok, workspace, do_not_touch)
+                    if matched:
+                        return matched
+            continue
+
+        if base == "git" and args:
+            sub = args[0].lower()
+            if sub in {"rm", "mv", "restore", "checkout"}:
+                sub_args = args[1:]
+                after_dd = "--" in sub_args
+                check_args = sub_args[sub_args.index("--") + 1:] if after_dd else sub_args
+                for tok in check_args:
+                    if not after_dd and tok.startswith("-"):
+                        continue
+                    matched = _matches_do_not_touch(tok, workspace, do_not_touch)
+                    if matched:
+                        return matched
+            continue
+
+        if base in _DNT_INLINE_RUNNERS and _DNT_INLINE_WRITE_RE.search(seg_s):
+            candidates = re.findall(r'"([^"]+)"', seg_s) + re.findall(r"'([^']+)'", seg_s)
+            candidates.extend(_strip_quotes(t) for t in args if not t.startswith("-"))
+            for cand in candidates:
+                c = cand.strip()
+                if not c or len(c) > 260 or "\n" in c:
+                    continue
+                matched = _matches_do_not_touch(c, workspace, do_not_touch)
+                if matched:
+                    return matched
+
     return None
 
 
@@ -354,6 +516,12 @@ class ToolPolicy:
             matched = _matches_do_not_touch(raw_path, self.workspace, self.do_not_touch)
             if matched:
                 return ("deny", "HIGH", f"Path '{raw_path}' is protected by plan do_not_touch ('{matched}').")
+
+        if self.do_not_touch and name == "run_command":
+            cmd = str(args.get("command") or "").strip()
+            matched = _command_touches_do_not_touch(cmd, self.workspace, self.do_not_touch)
+            if matched:
+                return ("deny", "HIGH", f"Command targets path protected by plan do_not_touch ('{matched}').")
 
         if self.role == "subagent":
             if name in ("read_file", "list_dir", "search_files"):

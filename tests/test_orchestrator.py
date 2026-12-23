@@ -445,6 +445,110 @@ class TestOrchestratorMode(unittest.TestCase):
             tb = make_toolbar(agent)()
             self.assertIn("orch", tb.value)
 
+    def test_issue9_hybrid_cloud_planner_local_executor_locks_compact_and_subagent(self):
+        from agx.router import resolve_local_ollama_model
+        from agx.subagent import run_subagent
+
+        router = LLMRouter(
+            current_model="orchestrator",
+            planner_model="gemini/gemini-3.8-flash-high",
+            executor_model="ollama/qwen2.5-coder:7b",
+        )
+        self.assertEqual(resolve_local_ollama_model(router), "ollama/qwen2.5-coder:7b")
+
+        agent = Agent(router=router, workspace=str(self.tmp_path))
+        agent.messages.append({"role": "user", "content": "hello"})
+        agent.messages.append({"role": "assistant", "content": "world"})
+
+        seen = []
+        agent.router.stream_completion = lambda **kwargs: (
+            seen.append(kwargs.get("model_override")) or ("summary", "", [], kwargs.get("model_override"))
+        )
+        agent.compact()
+        self.assertEqual(seen, ["ollama/qwen2.5-coder:7b"])
+
+        seen_sub = []
+        agent.router.stream_completion = lambda **kwargs: (
+            seen_sub.append(kwargs.get("model_override")) or ("report", "", [], kwargs.get("model_override"))
+        )
+        run_subagent("audit large codebase doc", router=agent.router, workspace=str(self.tmp_path))
+        self.assertEqual(seen_sub, ["ollama/qwen2.5-coder:7b"])
+
+    def test_issue9_do_not_touch_blocks_shell_redirection_and_mutating_cmds_in_auto_mode(self):
+        from agx.safety import ToolPolicy
+
+        keep = self.tmp_path / "keep.txt"
+        keep.write_text("original\n", encoding="utf-8")
+        policy = ToolPolicy(
+            role="executor",
+            workspace=str(self.tmp_path),
+            approval_mode="auto",
+            do_not_touch=["keep.txt", "newdir/"],
+        )
+
+        blocked_cmds = [
+            "echo x > keep.txt",
+            "echo x >> keep.txt",
+            "echo x > newdir/x",
+            "rm keep.txt",
+            "Set-Content keep.txt hello",
+            'python -c "open(\'keep.txt\',\'w\').write(\'x\')"',
+        ]
+        for cmd in blocked_cmds:
+            decision, risk, reason = policy.check("run_command", {"command": cmd})
+            self.assertEqual(decision, "deny", f"Expected deny for command: {cmd}")
+            self.assertEqual(risk, "HIGH")
+            self.assertIn("do_not_touch", reason)
+
+        for allowed_cmd in ["python -m unittest", "git status -sb", "cp keep.txt backup.txt"]:
+            decision, _, _ = policy.check("run_command", {"command": allowed_cmd})
+            self.assertEqual(decision, "allow", f"Expected allow for command: {allowed_cmd}")
+
+        plan = parse_plan_from_text(
+            "dnt shell",
+            '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"redir","files":["keep.txt"],"instructions":"modify","acceptance":"ok"}],"verify_commands":[],"do_not_touch":["keep.txt"]}</PLAN_JSON>',
+            workspace=str(self.tmp_path),
+        )
+        router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+        calls = [0]
+        def fake_stream(**kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                return ("", "", [{"id": "c1", "name": "run_command", "arguments": {"command": "echo x > keep.txt"}}], "openai/gpt-oss-120b")
+            return ("blocked", "", [], "openai/gpt-oss-120b")
+
+        router.stream_completion = fake_stream
+        orch = Orchestrator(router=router, workspace=str(self.tmp_path), approval_mode="auto", plans_dir=self.tmp_path / "plans")
+        res = orch.execute_phase(plan, approved_hash=plan.plan_hash)
+        self.assertEqual(keep.read_text(encoding="utf-8"), "original\n")
+        self.assertEqual(orch.state, OrchestratorState.FAILED)
+        self.assertIn("do_not_touch", res["verification_status"])
+
+    def test_issue9_do_not_touch_nonexistent_directory_rule(self):
+        from agx.safety import ToolPolicy
+
+        policy = ToolPolicy(
+            role="executor",
+            workspace=str(self.tmp_path),
+            approval_mode="auto",
+            do_not_touch=["newdir/", "docs/private/"],
+        )
+        for denied_path in ["newdir/x", "newdir/sub/a.py", "sub/../newdir/x", "docs/private/secret.md"]:
+            self.assertEqual(
+                policy.check("write_file", {"path": denied_path, "content": "x"})[0],
+                "deny",
+                f"Expected deny for write_file to {denied_path}",
+            )
+            self.assertEqual(
+                policy.check("edit_file", {"path": denied_path, "target": "a", "replacement": "b"})[0],
+                "deny",
+                f"Expected deny for edit_file to {denied_path}",
+            )
+        self.assertEqual(
+            policy.check("write_file", {"path": "newdir_other/x", "content": "x"})[0],
+            "allow",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

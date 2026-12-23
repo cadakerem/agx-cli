@@ -51,14 +51,10 @@ def resolve_local_ollama_model(router: Any) -> Optional[str]:
         return None
     try:
         if current == "orchestrator":
-            planner = getattr(router, "planner_model", None)
             executor = getattr(router, "executor_model", None)
             if (
-                isinstance(planner, str)
-                and isinstance(executor, str)
-                and planner.strip()
+                isinstance(executor, str)
                 and executor.strip()
-                and get_prov(planner) == "ollama"
                 and get_prov(executor) == "ollama"
             ):
                 return executor

@@ -524,6 +524,8 @@ class ToolPolicy:
                 return ("deny", "HIGH", f"Path '{raw_path}' is protected by plan do_not_touch ('{matched}').")
 
         if self.do_not_touch and name == "run_command":
+            if bool(args.get("background")):
+                return ("deny", "HIGH", "Background commands are disallowed while plan do_not_touch rules are active.")
             cmd = str(args.get("command") or "").strip()
             matched = _command_touches_do_not_touch(cmd, self.workspace, self.do_not_touch)
             if matched:

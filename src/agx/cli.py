@@ -654,12 +654,17 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         sub = parts[0].lower() if parts else ""
         rest = parts[1].strip() if len(parts) > 1 else ""
         if not sub:
+            warnings_block = ""
+            non_local_warns = getattr(agent.router, "non_local_warnings", []) or []
+            if non_local_warns:
+                warnings_block = "\n" + "\n".join(f"[bold yellow]⚠️  {w}[/bold yellow]" for w in non_local_warns) + "\n"
             console.print(Panel(
                 f"[bold white]Mode:[/] [cyan]{agent.router.current_model}[/cyan]\n"
                 f"[bold white]Planner (read-only):[/] [green]{agent.router.planner_model}[/green]\n"
                 f"[bold white]Planner Fallbacks:[/] [dim]{', '.join(agent.router.planner_fallbacks) or '(none)'}[/dim]\n"
                 f"[bold white]Executor (coder):[/] [yellow]{agent.router.executor_model}[/yellow]\n"
-                f"[bold white]Executor Fallbacks:[/] [dim]{', '.join(agent.router.executor_fallbacks) or '(none)'}[/dim]\n\n"
+                f"[bold white]Executor Fallbacks:[/] [dim]{', '.join(agent.router.executor_fallbacks) or '(none)'}[/dim]\n"
+                f"{warnings_block}\n"
                 f"[dim]Usage:\n"
                 f"  /orchestrator on\n"
                 f"  /orchestrator planner <model> [effort]\n"
@@ -1167,6 +1172,8 @@ def main():
     reload_api_keys(workspace=args.workspace)
     approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
     router = LLMRouter(current_model=args.model, planner_model=args.planner, executor_model=args.executor)
+    for warn in getattr(router, "non_local_warnings", []) or []:
+        console.print(f"[bold yellow]⚠️  {warn}[/bold yellow]")
     if args.effort:
         router.set_model(args.model, effort=args.effort)
     agent = Agent(router=router, workspace=args.workspace, approval_mode=approval_mode)

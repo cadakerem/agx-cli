@@ -335,7 +335,12 @@ def discover_local_models(provider: str, timeout: float = 1.0) -> list:
     url = f"{base_url}/models"
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if is_loopback_url(base_url):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            resp_ctx = opener.open(req, timeout=timeout)
+        else:
+            resp_ctx = urllib.request.urlopen(req, timeout=timeout)
+        with resp_ctx as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         items = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(items, list):

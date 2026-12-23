@@ -195,7 +195,9 @@ _DNT_SNAP_IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"
 
 
 def _snapshot_do_not_touch(workspace: str, do_not_touch: List[str]) -> Dict[str, str]:
-    """Captures rel_posix -> sha256 for all files currently matching plan do_not_touch rules."""
+    """Captures rel_posix -> sha256 for files matching plan do_not_touch rules.
+    Walks the full workspace tree ONLY when glob rules (*, ?, [) are present.
+    """
     if not do_not_touch:
         return {}
     ws = Path(workspace).resolve()
@@ -214,17 +216,18 @@ def _snapshot_do_not_touch(workspace: str, do_not_touch: List[str]) -> Dict[str,
             except Exception:
                 pass
 
-    for root, dirnames, filenames in os.walk(ws, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in _DNT_SNAP_IGNORED_DIRS]
-        rp = Path(root)
-        for fname in filenames:
-            _record_file(rp / fname)
-
-    # Also check explicit non-glob rules directly (e.g. if under an ignored dir)
+    explicit_rules: List[str] = []
+    glob_rules: List[str] = []
     for rule in do_not_touch:
         r = str(rule).strip()
-        if not r or any(ch in r for ch in "*?["):
+        if not r:
             continue
+        if any(ch in r for ch in "*?["):
+            glob_rules.append(r)
+        else:
+            explicit_rules.append(r)
+
+    for r in explicit_rules:
         r_clean = r.replace("\\", "/").lstrip("./").rstrip("/")
         if not r_clean:
             continue
@@ -233,12 +236,20 @@ def _snapshot_do_not_touch(workspace: str, do_not_touch: List[str]) -> Dict[str,
             if target.is_file():
                 _record_file(target)
             elif target.is_dir():
-                for root, _, filenames in os.walk(target, followlinks=False):
+                for root, dirnames, filenames in os.walk(target, followlinks=False):
+                    dirnames[:] = [d for d in dirnames if d not in _DNT_SNAP_IGNORED_DIRS]
                     rp = Path(root)
                     for fname in filenames:
                         _record_file(rp / fname)
         except Exception:
             continue
+
+    if glob_rules:
+        for root, dirnames, filenames in os.walk(ws, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d not in _DNT_SNAP_IGNORED_DIRS]
+            rp = Path(root)
+            for fname in filenames:
+                _record_file(rp / fname)
 
     return snap
 
@@ -501,8 +512,14 @@ class Orchestrator:
                     if name == "run_command" and dnt_rules and dnt_baseline is not None:
                         violations = _diff_do_not_touch(dnt_baseline, _snapshot_do_not_touch(self.workspace, dnt_rules))
                         if violations:
-                            viol_msg = f"Error: do_not_touch integrity violation after run_command ({', '.join(violations)})"
-                            meta["blocked_tools"].append(f"run_command: do_not_touch integrity violation ({', '.join(violations)})")
+                            viol_msg = (
+                                f"Error: do_not_touch integrity violation after run_command ({', '.join(violations)}). "
+                                "Files were NOT automatically restored; inspect or revert manually (e.g. git restore)."
+                            )
+                            meta["blocked_tools"].append(
+                                f"run_command: do_not_touch integrity violation ({', '.join(violations)}). "
+                                "Files were NOT automatically restored; inspect or revert manually (e.g. git restore)."
+                            )
                             meta["status"] = "failed"
                             if on_tool_finish:
                                 on_tool_finish(name, viol_msg)
@@ -642,7 +659,10 @@ class Orchestrator:
                         return {
                             "status": "FAILED",
                             "command": cmd,
-                            "output": f"do_not_touch integrity violation: {', '.join(violations)}",
+                            "output": (
+                                f"do_not_touch integrity violation ({', '.join(violations)}). "
+                                "Files were NOT automatically restored; inspect or revert manually (e.g. git restore)."
+                            ),
                             "returncode": -1,
                         }
                 out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()

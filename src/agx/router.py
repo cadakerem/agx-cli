@@ -184,12 +184,16 @@ class LLMRouter:
                     logger.warning(warn_msg)
                     self.non_local_warnings.append(warn_msg)
                 try:
-                    self.clients[provider_name] = OpenAI(
-                        base_url=resolved_url,
-                        api_key=api_key or "local",
-                        timeout=local_timeout,
-                        max_retries=1,
-                    )
+                    client_kwargs: Dict[str, Any] = {
+                        "base_url": resolved_url,
+                        "api_key": api_key or "local",
+                        "timeout": local_timeout,
+                        "max_retries": 1,
+                    }
+                    if is_loopback_url(resolved_url):
+                        import httpx
+                        client_kwargs["http_client"] = httpx.Client(trust_env=False, timeout=local_timeout)
+                    self.clients[provider_name] = OpenAI(**client_kwargs)
                     logger.info(f"Initialized local client for provider: {provider_name} ({resolved_url}, timeout={local_timeout}s)")
                 except Exception as e:
                     logger.error(f"Failed to initialize local client for {provider_name}: {e}")

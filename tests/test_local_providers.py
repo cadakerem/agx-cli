@@ -311,6 +311,76 @@ class TestLocalProvidersAndSecurity(unittest.TestCase):
         self.assertEqual(ToolPolicy(role="planner").check("mcp_read_db", {})[0], "deny")
         self.assertEqual(ToolPolicy(role="subagent").check("mcp_read_db", {})[0], "deny")
 
+    def test_loopback_proxy_bypass_background_dnt_and_fast_snapshot(self):
+        from agx.orchestrator import _snapshot_do_not_touch
+
+        # 1. Loopback discovery bypasses bogus HTTP_PROXY
+        server, base_url, _ = _start_fake_openai_server()
+        old_url = PROVIDERS["lmstudio"]["base_url"]
+        try:
+            PROVIDERS["lmstudio"]["base_url"] = base_url
+            with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""}, clear=False):
+                self.assertEqual(discover_local_models("lmstudio", timeout=1.5), ["lmstudio/mock-coder-7b"])
+                router = LLMRouter(current_model="lmstudio/mock-coder-7b")
+                local_client = router.clients["lmstudio"]._client
+                self.assertFalse(local_client._trust_env)
+        finally:
+            PROVIDERS["lmstudio"]["base_url"] = old_url
+            server.shutdown()
+            server.server_close()
+
+        # 2. Background run_command denied when do_not_touch is active (even in auto mode)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            keep = ws / "keep.txt"
+            keep.write_text("ORIGINAL\n", encoding="utf-8")
+            policy = ToolPolicy(role="executor", workspace=str(ws), approval_mode="auto", do_not_touch=["keep.txt"])
+            decision, risk, reason = policy.check("run_command", {"command": "sleep 1; rm keep*", "background": True})
+            self.assertEqual(decision, "deny")
+            self.assertEqual(risk, "HIGH")
+            self.assertIn("Background", reason)
+
+            # 3. Post-command violation message warns files were NOT automatically restored
+            plan = parse_plan_from_text(
+                "not restored",
+                '<PLAN_JSON>{"summary":"s","steps":[{"id":1,"title":"mutate","files":[],"instructions":"run","acceptance":"ok"}],"verify_commands":[],"do_not_touch":["keep.txt"]}</PLAN_JSON>',
+                workspace=str(ws),
+            )
+            router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash-high", executor_model="openai/gpt-oss-120b")
+            obf = 'python -c "import pathlib; pathlib.Path(\'ke\'+\'ep.txt\').write_text(\'BAD\')"'
+            calls = [0]
+            def fake_stream(**kwargs):
+                calls[0] += 1
+                if calls[0] == 1:
+                    return ("", "", [{"id": "c1", "name": "run_command", "arguments": {"command": obf}}], "openai/gpt-oss-120b")
+                return ("done", "", [], "openai/gpt-oss-120b")
+            router.stream_completion = fake_stream
+            orch = Orchestrator(router=router, workspace=str(ws), approval_mode="auto", plans_dir=ws / "plans")
+            res = orch.execute_phase(plan, approved_hash=plan.plan_hash)
+            self.assertEqual(orch.state, OrchestratorState.FAILED)
+            self.assertIn("NOT automatically restored", res["verification_status"])
+
+            # 4. Explicit file rule snapshot never calls os.walk on workspace root
+            with patch("agx.orchestrator.os.walk") as mock_walk:
+                snap = _snapshot_do_not_touch(str(ws), ["keep.txt"])
+                self.assertIn("keep.txt", snap)
+                mock_walk.assert_not_called()
+
+        # 5. Non-loopback warning is printed visibly in CLI /orchestrator panel
+        from agx.agent import Agent
+        from agx.cli import handle_slash_command
+        old_url = PROVIDERS["lmstudio"]["base_url"]
+        try:
+            PROVIDERS["lmstudio"]["base_url"] = "http://10.0.0.5:1234/v1"
+            router = LLMRouter(current_model="orchestrator")
+            agent = Agent(router=router, workspace=".")
+            with patch("agx.cli.console.print") as mock_print:
+                handle_slash_command("/orchestrator", agent)
+                printed = " ".join(str(c.args[0].renderable) for c in mock_print.call_args_list if c.args and hasattr(c.args[0], "renderable"))
+                self.assertIn("not local", printed.lower())
+        finally:
+            PROVIDERS["lmstudio"]["base_url"] = old_url
+
 
 if __name__ == "__main__":
     unittest.main()

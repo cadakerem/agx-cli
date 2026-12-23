@@ -8,7 +8,7 @@ with open("requirements.txt", "r", encoding="utf-8") as fh:
 
 setup(
     name="agx-cli",
-    version="1.1.0",
+    version="1.2.0",
     author="CadaKerem",
     description="Multi-provider autonomous terminal coding agent",
     long_description=long_description,

@@ -520,10 +520,28 @@ class ToolPolicy:
         if name in ("write_file", "edit_file"):
             raw_path = str(args.get("path") or "").strip()
             if raw_path:
-                from agx.mcp_client import PROTECTED_MCP_FILENAMES
+                from agx.mcp_client import (
+                    PROTECTED_MCP_FILENAMES,
+                    MCP_CONFIG_FILE,
+                    MCP_CONFIG_HASH_FILE,
+                    MCP_TOOL_HASHES_FILE,
+                )
                 p_check, _ = normalize_path_and_check_unsafe(raw_path, workspace=self.workspace)
-                cand_name = (p_check.name if p_check is not None else Path(raw_path).name).lower()
-                if cand_name in PROTECTED_MCP_FILENAMES:
+                raw_name = (p_check.name if p_check is not None else Path(raw_path).name).lower()
+                resolved_match = False
+                if p_check is not None:
+                    try:
+                        p_res = p_check.resolve()
+                        protected_paths = {
+                            MCP_CONFIG_FILE.resolve(),
+                            MCP_CONFIG_HASH_FILE.resolve(),
+                            MCP_TOOL_HASHES_FILE.resolve(),
+                        }
+                        if p_res.name.lower() in PROTECTED_MCP_FILENAMES or p_res in protected_paths:
+                            resolved_match = True
+                    except Exception:
+                        pass
+                if raw_name in PROTECTED_MCP_FILENAMES or resolved_match:
                     return (
                         "deny",
                         "HIGH",

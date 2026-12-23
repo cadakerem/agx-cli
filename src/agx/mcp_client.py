@@ -17,9 +17,11 @@ import collections
 import hashlib
 import json
 import logging
+import math
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import threading
@@ -34,6 +36,7 @@ logger = logging.getLogger("agx_mcp")
 MCP_CONFIG_FILE = CONFIG_DIR / "mcp_config.json"
 MCP_CONFIG_HASH_FILE = CONFIG_DIR / "mcp_config.sha256"
 MCP_TOOL_HASHES_FILE = CONFIG_DIR / "mcp_tool_hashes.json"
+MCP_WORKDIR = CONFIG_DIR / "mcp_workdir"
 
 MAX_MCP_OUTPUT_CHARS = 24000
 DEFAULT_CALL_TIMEOUT = 30.0
@@ -41,6 +44,7 @@ DEFAULT_CALL_TIMEOUT = 30.0
 SAFE_BASE_ENV_KEYS = {
     "PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "HOME",
     "USERPROFILE", "LANG", "LC_ALL", "PATHEXT", "WINDIR", "SYSTEMDRIVE",
+    "APPDATA", "LOCALAPPDATA",
 }
 
 PROTECTED_MCP_FILENAMES = {
@@ -55,7 +59,23 @@ def _safe_name(raw: str) -> str:
 
 
 def make_mcp_tool_name(server_name: str, tool_name: str) -> str:
-    return f"mcp__{_safe_name(server_name)}__{_safe_name(tool_name)}"
+    full = f"mcp__{_safe_name(server_name)}__{_safe_name(tool_name)}"
+    if len(full) <= 64:
+        return full
+    digest = hashlib.sha256(f"{server_name}\0{tool_name}".encode("utf-8")).hexdigest()[:8]
+    return f"{full[:55]}_{digest}"
+
+
+def _parse_timeout(raw: Any) -> float:
+    """Safely parses timeout seconds; rejects non-numeric strings like '30s' with ValueError."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return DEFAULT_CALL_TIMEOUT
+    if isinstance(raw, bool):
+        raise ValueError("timeout must be a positive number, not boolean")
+    val = float(raw)
+    if not math.isfinite(val) or val <= 0:
+        raise ValueError(f"timeout must be a finite positive number (got {raw!r})")
+    return max(1.0, val)
 
 
 def _atomic_write_text(path: Path, text: str, chmod_600: bool = True) -> None:
@@ -195,11 +215,19 @@ class MCPStdioClient:
         return bool(self.proc is not None and self.proc.poll() is None and not self._closed)
 
     def _start_process(self) -> None:
+        minimal_env = _build_minimal_env(self.extra_env)
+        cmd = list(self.command)
+        if os.name == "nt":
+            resolved_bin = shutil.which(cmd[0], path=minimal_env.get("PATH"))
+            if resolved_bin:
+                cmd[0] = resolved_bin
+        MCP_WORKDIR.mkdir(parents=True, exist_ok=True)
         popen_kwargs: Dict[str, Any] = {
             "stdin": subprocess.PIPE,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
-            "env": _build_minimal_env(self.extra_env),
+            "env": minimal_env,
+            "cwd": str(MCP_WORKDIR),
             "bufsize": 1,
             "text": True,
             "encoding": "utf-8",
@@ -210,7 +238,7 @@ class MCPStdioClient:
         else:
             popen_kwargs["start_new_session"] = True
 
-        self.proc = subprocess.Popen(self.command, **popen_kwargs)
+        self.proc = subprocess.Popen(cmd, **popen_kwargs)
         self._closed = False
         self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True, name=f"MCP-Out-{self.name}")
         self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True, name=f"MCP-Err-{self.name}")
@@ -295,14 +323,22 @@ class MCPStdioClient:
             payload["params"] = params
         self._send_json(payload)
 
+    @staticmethod
+    def _modern_meta() -> Dict[str, Any]:
+        return {
+            "protocolVersion": "2026-07-28",
+            "clientInfo": {"name": "agx-cli", "version": __version__},
+            "clientCapabilities": {},
+        }
+
     def connect(self, timeout: float = 15.0) -> List[Dict[str, Any]]:
         """Starts the server, negotiates protocol (2026-07-28 server/discover -> legacy initialize), returns tools."""
         self._start_process()
         try:
-            # Try modern stateless MCP 2026-07-28 discovery first
+            # Try modern stateless MCP 2026-07-28 discovery with required _meta
             disc_resp = self._request(
                 "server/discover",
-                {"protocolVersion": "2026-07-28", "clientInfo": {"name": "agx-cli", "version": __version__}},
+                {"_meta": self._modern_meta()},
                 timeout=timeout,
             )
             if "error" not in disc_resp and isinstance(disc_resp.get("result"), dict):
@@ -331,7 +367,8 @@ class MCPStdioClient:
                 self.protocol_version = str(init_res.get("protocolVersion") or "2024-11-05")
                 self._notify("notifications/initialized")
 
-            tools_resp = self._request("tools/list", {}, timeout=timeout)
+            list_params: Dict[str, Any] = {"_meta": self._modern_meta()} if self.protocol_version == "2026-07-28" else {}
+            tools_resp = self._request("tools/list", list_params, timeout=timeout)
             if "error" in tools_resp:
                 raise RuntimeError(f"tools/list failed: {tools_resp['error']}")
             tools_res = tools_resp.get("result") or {}
@@ -345,9 +382,15 @@ class MCPStdioClient:
         if not self.is_running():
             return f"Error: MCP server '{self.name}' is not running."
         try:
+            call_params: Dict[str, Any] = {
+                "name": tool_name,
+                "arguments": arguments if isinstance(arguments, dict) else {},
+            }
+            if self.protocol_version == "2026-07-28":
+                call_params["_meta"] = self._modern_meta()
             resp = self._request(
                 "tools/call",
-                {"name": tool_name, "arguments": arguments if isinstance(arguments, dict) else {}},
+                call_params,
                 timeout=timeout or self.timeout,
             )
             if "error" in resp:
@@ -417,6 +460,7 @@ class MCPManager:
         self.tool_hashes_path = Path(tool_hashes_path)
         self.clients: Dict[str, MCPStdioClient] = {}
         self.server_status: Dict[str, Dict[str, Any]] = {}
+        self._server_configs: Dict[str, Dict[str, Any]] = {}
         self.tools: Dict[str, Dict[str, Any]] = {}
         self.trusted: bool = False
         self._loaded: bool = False
@@ -463,6 +507,7 @@ class MCPManager:
         with self._lock:
             self.close_all()
             self.server_status = {}
+            self._server_configs = {}
             self.tools = {}
             self._loaded = True
             self._stored_tool_hashes = self._load_tool_hashes()
@@ -508,13 +553,30 @@ class MCPManager:
                 allowlist = set(str(t).strip() for t in (srv_cfg.get("tools") or []) if str(t).strip())
                 auto_approve_raw = set(str(t).strip() for t in (srv_cfg.get("auto_approve_tools") or []) if str(t).strip())
                 env = srv_cfg.get("env") if isinstance(srv_cfg.get("env"), dict) else {}
-                timeout = float(srv_cfg.get("timeout") or DEFAULT_CALL_TIMEOUT)
+                try:
+                    timeout = _parse_timeout(srv_cfg.get("timeout"))
+                except (TypeError, ValueError) as e:
+                    self.server_status[srv_name] = {
+                        "running": False,
+                        "error": f"Invalid timeout: {e}",
+                        "tools": [],
+                        "protocol": None,
+                    }
+                    continue
 
+                self._server_configs[srv_name] = {
+                    "command": command,
+                    "env": env,
+                    "timeout": timeout,
+                    "allowlist": allowlist,
+                    "auto_approve_raw": auto_approve_raw,
+                }
                 client = MCPStdioClient(name=srv_name, command=command, env=env, timeout=timeout)
                 try:
                     discovered_tools = client.connect(timeout=min(15.0, timeout))
                     self.clients[srv_name] = client
                     enabled_names: List[str] = []
+                    hashes_dirty = False
                     for t in discovered_tools:
                         if not isinstance(t, dict) or not t.get("name"):
                             continue
@@ -526,8 +588,14 @@ class MCPManager:
                         schema = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object", "properties": {}}
                         schema_hash = compute_tool_schema_hash(desc, schema)
                         prev_hash = self._stored_tool_hashes.get(full_name)
-                        schema_changed = bool(prev_hash is not None and prev_hash != schema_hash)
                         is_auto = (orig_name in auto_approve_raw or full_name in auto_approve_raw)
+                        # Pin baseline hash on first trusted sight for auto_approve_tools so rug-pulls are always caught
+                        if prev_hash is None and is_auto:
+                            self._stored_tool_hashes[full_name] = schema_hash
+                            hashes_dirty = True
+                            schema_changed = False
+                        else:
+                            schema_changed = bool(prev_hash is not None and prev_hash != schema_hash)
 
                         self.tools[full_name] = {
                             "server": srv_name,
@@ -541,6 +609,8 @@ class MCPManager:
                             "annotations": t.get("annotations") if isinstance(t.get("annotations"), dict) else {},
                         }
                         enabled_names.append(full_name)
+                    if hashes_dirty:
+                        self._save_tool_hashes()
 
                     self.server_status[srv_name] = {
                         "running": True,
@@ -598,9 +668,10 @@ class MCPManager:
         if not info:
             return (False, f"MCP tool '{full_tool_name}' is not registered or allowlisted.")
         if info.get("schema_changed"):
+            new_desc = str(info.get("description") or "")[:200]
             return (
                 False,
-                f"MCP tool '{full_tool_name}' description/schema changed since last approval (possible rug-pull).",
+                f"MCP tool '{full_tool_name}' description/schema changed since last approval (possible rug-pull). New description: {new_desc}",
             )
         if info.get("auto_approve"):
             return (True, "")
@@ -615,14 +686,71 @@ class MCPManager:
             info["schema_changed"] = False
             self._save_tool_hashes()
 
+    def _reconnect_server(self, srv_name: str) -> Optional[MCPStdioClient]:
+        with self._lock:
+            if not is_mcp_config_trusted(self.config_path, self.hash_path):
+                self.trusted = False
+                return None
+            scfg = self._server_configs.get(srv_name)
+            if not scfg:
+                return None
+            old_client = self.clients.pop(srv_name, None)
+            if old_client is not None:
+                try:
+                    old_client.close()
+                except Exception:
+                    pass
+            client = MCPStdioClient(
+                name=srv_name,
+                command=scfg["command"],
+                env=scfg["env"],
+                timeout=scfg["timeout"],
+            )
+            try:
+                discovered_tools = client.connect(timeout=min(15.0, scfg["timeout"]))
+                self.clients[srv_name] = client
+                for t in discovered_tools:
+                    if not isinstance(t, dict) or not t.get("name"):
+                        continue
+                    orig_name = str(t["name"]).strip()
+                    if orig_name not in scfg["allowlist"]:
+                        continue
+                    full_name = make_mcp_tool_name(srv_name, orig_name)
+                    desc = str(t.get("description") or "").strip()
+                    schema = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object", "properties": {}}
+                    schema_hash = compute_tool_schema_hash(desc, schema)
+                    prev_hash = self._stored_tool_hashes.get(full_name)
+                    if full_name in self.tools:
+                        self.tools[full_name]["description"] = desc
+                        self.tools[full_name]["inputSchema"] = schema
+                        self.tools[full_name]["schema_hash"] = schema_hash
+                        self.tools[full_name]["schema_changed"] = bool(prev_hash is not None and prev_hash != schema_hash)
+                if srv_name in self.server_status:
+                    self.server_status[srv_name]["running"] = True
+                    self.server_status[srv_name]["error"] = None
+                    self.server_status[srv_name]["protocol"] = client.protocol_version
+                return client
+            except Exception as e:
+                client.close()
+                if srv_name in self.server_status:
+                    self.server_status[srv_name]["running"] = False
+                    self.server_status[srv_name]["error"] = str(e)
+                return None
+
     def call_tool(self, full_tool_name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
         self.ensure_loaded()
         info = self.tools.get(full_tool_name)
         if not info:
             return f"Error: MCP tool '{full_tool_name}' is not registered or allowlisted."
-        client = self.clients.get(info["server"])
+        srv_name = info["server"]
+        client = self.clients.get(srv_name)
         if not client or not client.is_running():
-            return f"Error: MCP server '{info['server']}' is not running."
+            client = self._reconnect_server(srv_name)
+            if not client or not client.is_running():
+                return f"Error: MCP server '{srv_name}' is not running and reconnect failed."
+            info = self.tools.get(full_tool_name) or info
+            if info.get("schema_changed"):
+                return f"Error: MCP tool '{full_tool_name}' schema/description changed on reconnect; re-approval required."
         return client.call_tool(info["orig_name"], arguments or {})
 
 

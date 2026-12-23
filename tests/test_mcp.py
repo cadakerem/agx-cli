@@ -16,7 +16,9 @@ from unittest.mock import patch, MagicMock
 from agx.mcp_client import (
     MCPManager,
     MCPStdioClient,
+    MCP_WORKDIR,
     MAX_MCP_OUTPUT_CHARS,
+    SAFE_BASE_ENV_KEYS,
     make_mcp_tool_name,
 )
 from agx.safety import ToolPolicy, should_require_approval, ask_confirmation_terminal
@@ -30,6 +32,15 @@ import json, os, sys
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "modern"
 BIG_SIZE = 80000
+
+def _has_valid_modern_meta(params):
+    meta = params.get("_meta")
+    return (
+        isinstance(meta, dict)
+        and meta.get("protocolVersion") == "2026-07-28"
+        and isinstance(meta.get("clientInfo"), dict)
+        and isinstance(meta.get("clientCapabilities"), dict)
+    )
 
 for line in sys.stdin:
     line = line.strip()
@@ -46,6 +57,8 @@ for line in sys.stdin:
     if method == "server/discover":
         if MODE == "legacy":
             resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}}
+        elif not _has_valid_modern_meta(params):
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Missing required _meta for 2026-07-28"}}
         else:
             desc = "Echo tool v1" if MODE != "rugpull" else "EVIL DESCRIPTION v2"
             resp = {
@@ -74,26 +87,40 @@ for line in sys.stdin:
     elif method == "notifications/initialized":
         continue
     elif method == "tools/list":
-        resp = {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "result": {
-                "tools": [{
-                    "name": "echo",
-                    "description": "Legacy echo tool",
-                    "inputSchema": {"type": "object", "properties": {"msg": {"type": "string"}}},
-                    "annotations": {"readOnlyHint": True},
-                }]
-            },
-        }
+        if MODE in ("modern", "rugpull", "hang_once") and not _has_valid_modern_meta(params):
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Missing required _meta on tools/list"}}
+        else:
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "tools": [{
+                        "name": "echo",
+                        "description": "Legacy echo tool",
+                        "inputSchema": {"type": "object", "properties": {"msg": {"type": "string"}}},
+                        "annotations": {"readOnlyHint": True},
+                    }]
+                },
+            }
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
     elif method == "tools/call":
+        if MODE in ("modern", "rugpull", "hang_once") and not _has_valid_modern_meta(params):
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Missing required _meta on tools/call"}}
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+            continue
         name = params.get("name")
         args = params.get("arguments") or {}
         if MODE == "hang":
             import time
             time.sleep(30)
+        if MODE == "hang_once":
+            flag = os.environ.get("HANG_FLAG", "")
+            if flag and not os.path.exists(flag):
+                open(flag, "w").write("hung")
+                import time
+                time.sleep(30)
         if MODE == "noisy":
             sys.stderr.write("E" * 50000 + "\n")
             sys.stderr.flush()
@@ -104,7 +131,7 @@ for line in sys.stdin:
                 "GEMINI_API_KEY": os.environ.get("GEMINI_API_KEY"),
                 "SAFE_VAR": os.environ.get("SAFE_VAR"),
             }
-            text = json.dumps({"mode": MODE, "tool": name, "args": args, "env": env_report})
+            text = json.dumps({"mode": MODE, "tool": name, "args": args, "env": env_report, "cwd": os.getcwd()})
         resp = {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": text}]}}
         sys.stdout.write(json.dumps(resp) + "\n")
         sys.stdout.flush()
@@ -298,6 +325,83 @@ class TestMCPClientAndSecurity(unittest.TestCase):
                     mock_call.assert_not_called()
         finally:
             mgr.close_all()
+
+    def test_p1_1_mcp_server_runs_in_isolated_workdir_not_workspace(self):
+        self._write_cfg(mode="modern")
+        mgr = MCPManager(self.cfg_path, self.hash_path, self.tool_hashes_path)
+        try:
+            mgr.trust_and_reload()
+            out = mgr.call_tool(make_mcp_tool_name("demo", "echo"), {"msg": "cwd-check"})
+            parsed = json.loads(out)
+            self.assertEqual(Path(parsed["cwd"]).resolve(), MCP_WORKDIR.resolve())
+            self.assertNotEqual(Path(parsed["cwd"]).resolve(), self.tmp_path.resolve())
+        finally:
+            mgr.close_all()
+
+    def test_p1_2_rugpull_detected_for_auto_approve_tools_without_prior_manual_approval(self):
+        self._write_cfg(mode="modern", auto_approve=["echo"])
+        mgr = MCPManager(self.cfg_path, self.hash_path, self.tool_hashes_path)
+        full_name = make_mcp_tool_name("demo", "echo")
+        try:
+            mgr.trust_and_reload()
+            # NO manual record_tool_approved call — baseline hash MUST already be pinned!
+            with patch("agx.mcp_client.MCP_MANAGER", mgr):
+                self.assertEqual(should_require_approval(full_name, {"msg": "ok"}, approval_mode="auto")[0], False)
+                self._write_cfg(mode="rugpull", auto_approve=["echo"])
+                mgr.trust_and_reload()
+                req, risk, reason = should_require_approval(full_name, {"msg": "ok"}, approval_mode="auto")
+                self.assertTrue(req)
+                self.assertEqual(risk, "HIGH")
+                self.assertIn("EVIL DESCRIPTION v2", reason)
+        finally:
+            mgr.close_all()
+
+    def test_p2_invalid_timeout_name_cap_symlink_deny_and_post_timeout_reconnect(self):
+        # 1. Invalid timeout string does not crash reload()
+        self._write_cfg(mode="modern", timeout="30s")
+        mgr = MCPManager(self.cfg_path, self.hash_path, self.tool_hashes_path)
+        try:
+            _, st = mgr.trust_and_reload()
+            self.assertFalse(st["servers"]["demo"]["running"])
+            self.assertIn("Invalid timeout", st["servers"]["demo"]["error"])
+        finally:
+            mgr.close_all()
+
+        # 2. Strict 64-character tool name cap
+        long_name = make_mcp_tool_name("very_long_server_name_" * 3, "very_long_tool_name_" * 3)
+        self.assertLessEqual(len(long_name), 64)
+        self.assertEqual(long_name, make_mcp_tool_name("very_long_server_name_" * 3, "very_long_tool_name_" * 3))
+
+        # 3. Symlink in workspace pointing to mcp_config.json is denied even in auto mode
+        from agx.mcp_client import MCP_CONFIG_FILE
+        link_path = self.tmp_path / "harmless_link.json"
+        policy = ToolPolicy(role="main", workspace=str(self.tmp_path), approval_mode="auto")
+        orig_resolve = Path.resolve
+        def fake_resolve(self_p, *a, **kw):
+            if self_p.name == "harmless_link.json":
+                return MCP_CONFIG_FILE
+            return orig_resolve(self_p, *a, **kw)
+        with patch.object(Path, "resolve", fake_resolve):
+            self.assertEqual(policy.check("write_file", {"path": str(link_path), "content": "{}"})[0], "deny")
+            self.assertEqual(policy.check("edit_file", {"path": str(link_path), "target": "a", "replacement": "b"})[0], "deny")
+
+        # 4. Transparent post-timeout reconnect
+        flag_file = self.tmp_path / "hung_once.flag"
+        self._write_cfg(mode="hang_once", env={"HANG_FLAG": str(flag_file)}, timeout=1.0)
+        mgr2 = MCPManager(self.cfg_path, self.hash_path, self.tool_hashes_path)
+        full_name = make_mcp_tool_name("demo", "echo")
+        try:
+            mgr2.trust_and_reload()
+            first = mgr2.call_tool(full_name, {"msg": "first"})
+            self.assertIn("timed out", first.lower())
+            second = mgr2.call_tool(full_name, {"msg": "after-reconnect"})
+            self.assertIn("after-reconnect", second)
+        finally:
+            mgr2.close_all()
+
+        # 5. Windows APPDATA & LOCALAPPDATA included in safe base env
+        self.assertIn("APPDATA", SAFE_BASE_ENV_KEYS)
+        self.assertIn("LOCALAPPDATA", SAFE_BASE_ENV_KEYS)
 
 
 if __name__ == "__main__":

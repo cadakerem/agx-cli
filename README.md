@@ -3,7 +3,7 @@
 A multi-provider terminal coding agent with smart model routing, interactive diff approvals, background task management, and an optional Telegram remote bridge.
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-207%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-210%20Passing-brightgreen.svg)](.github/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
@@ -38,7 +38,7 @@ agx-cli/
 │   ├── ui.py           # Terminal rendering, banners & interactive pickers
 │   ├── pacer.py        # Markdown streaming & syntax highlighting
 │   └── symlinks.py     # Dynamic skill & rules loader
-├── tests/              # 207 unit tests
+├── tests/              # 210 unit tests
 ├── install.sh          # Linux / macOS installer
 ├── install.ps1         # Windows PowerShell installer
 ├── pyproject.toml

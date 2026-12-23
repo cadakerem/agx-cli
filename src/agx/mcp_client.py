@@ -197,9 +197,10 @@ def _resolve_windows_cmd(name: str, path_env: str) -> str:
         if not d or not os.path.isabs(d):
             continue
         for ext in exts:
-            candidate = os.path.join(d, name + ext)
-            if os.path.isfile(candidate):
-                return candidate
+            for cand_ext in (ext, ext.lower()) if ext != ext.lower() else (ext,):
+                candidate = os.path.join(d, name + cand_ext)
+                if os.path.isfile(candidate):
+                    return candidate
     raise FileNotFoundError(f"MCP command not found on absolute PATH: {name}")
 
 

@@ -12,6 +12,7 @@ A multi-provider terminal coding agent with smart model routing, interactive dif
 
 * **Orchestrator Mode (Planner + Executor):** Code-driven `PLAN → AWAIT_APPROVAL → EXECUTE → VERIFY` state machine with separate per-role message histories, `ToolPolicy` runtime enforcement, hash-bound plan approvals, post-command `do_not_touch` SHA-256 checks, and deterministic verification (`/plan`, `/orchestrator`). Supports **Groq**, **Google Gemini (1M context)**, **OpenRouter**, **Nvidia NIM**, **Ollama**, and **LM Studio**.
   > **Privacy note:** Setting the **Executor** role to a local backend (`ollama/...` or `lmstudio/...`) keeps normal chat, `/compact`, and subagent calls strictly local. For 100% local/offline privacy (including `/plan`), configure **both** Planner and Executor roles to use local models.
+  > **`do_not_touch` boundary:** Post-command SHA-256 checks detect shell modifications to protected files and fail the step, but do **not** automatically restore modified or deleted files (use Git or backups to recover).
 * **Interactive Terminal UI:** Built with `prompt_toolkit` and `rich` — supports `@` file autocomplete, arrow-key reasoning effort selection (`LOW` / `MED` / `HIGH`), live thinking/tool status updates, and double `Ctrl+C` exit protection.
 * **Human-in-the-Loop Safety:** Three approval modes (`smart`, `auto`, `strict`) with syntax-highlighted unified diff previews before modifying files or running destructive commands.
 * **Background Tasks & Subagents:** Run dev servers or watchers in the background (`/tasks`, `/kill`) and delegate read-only research to subagents without cluttering the main context.
@@ -37,6 +38,7 @@ agx-cli/
 │   ├── usage.py        # Token/quota tracking & /usage dashboard
 │   ├── ui.py           # Terminal rendering, banners & interactive pickers
 │   ├── pacer.py        # Markdown streaming & syntax highlighting
+│   ├── mcp_client.py   # User-level stdio MCP client & rug-pull checks
 │   └── symlinks.py     # Dynamic skill & rules loader
 ├── tests/              # 211 unit tests
 ├── install.sh          # Linux / macOS installer

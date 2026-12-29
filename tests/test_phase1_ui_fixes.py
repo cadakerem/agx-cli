@@ -99,7 +99,7 @@ class TestPhase1UIFixes(unittest.TestCase):
 
             self.assertTrue(hasattr(cli, "get_prompt_msg"), "cli.get_prompt_msg must be exposed as a dynamic callable")
             rendered_80 = cli.get_prompt_msg()
-            self.assertIn("─" * 77, rendered_80.value)
+            self.assertIn("─" * 80, rendered_80.value)
 
             # Check live status control inside layout
             from prompt_toolkit.layout.controls import FormattedTextControl
@@ -185,7 +185,7 @@ class TestPhase1UIFixes(unittest.TestCase):
         self.assertEqual(slash_nl_comps, [])
 
     def test_make_toolbar_never_exceeds_terminal_width_on_narrow_screen(self):
-        """Bottom toolbar status line must fit within cols - 2 even on narrow terminals."""
+        """Bottom toolbar status line must fill exact terminal width without exceeding it on narrow terminals."""
         agent = Agent(workspace=self.test_dir, approval_mode="auto")
         agent.last_resolved_model = "gemini/gemini-3.8-flash-high"
         agent.queue_prompt("One")
@@ -200,7 +200,8 @@ class TestPhase1UIFixes(unittest.TestCase):
         plain = re.sub(r"<[^>]+>", "", html_out.value)
         lines = plain.splitlines()
         self.assertEqual(len(lines), 2)
-        self.assertLessEqual(len(lines[1]), 48)
+        self.assertEqual(len(lines[0]), 50)
+        self.assertEqual(len(lines[1]), 50)
 
     def test_pacer_code_block_string_and_heading_markup(self):
         """Code blocks must not corrupt Rich [#hex] tags on comment regex, and headings must escape brackets safely."""
@@ -342,7 +343,7 @@ class TestPhase1UIFixes(unittest.TestCase):
         self.assertEqual(agent._interrupted_input, "typed draft")
 
     def test_make_toolbar_narrow_cols_and_ctrl_c_banner_clamp(self):
-        """Ultra-narrow terminals and Ctrl+C exit banner must stay within cols - 2 without wrapping."""
+        """Ultra-narrow terminals and Ctrl+C exit banner must stay within exact terminal width without wrapping."""
         agent = Agent(workspace=self.test_dir, approval_mode="auto")
         agent.last_resolved_model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
         agent.queue_prompt("One")
@@ -355,14 +356,16 @@ class TestPhase1UIFixes(unittest.TestCase):
             plain = re.sub(r"<[^>]+>", "", tb_fn().value)
         lines = plain.splitlines()
         self.assertEqual(len(lines), 2)
-        self.assertLessEqual(len(lines[1]), 28)
+        self.assertEqual(len(lines[0]), 30)
+        self.assertLessEqual(len(lines[1]), 30)
 
         agent._last_ctrl_c = time.time()
         with patch("shutil.get_terminal_size", return_value=os.terminal_size((32, 24))):
             plain_cc = re.sub(r"<[^>]+>", "", tb_fn().value)
         cc_lines = plain_cc.splitlines()
         self.assertEqual(len(cc_lines), 2)
-        self.assertLessEqual(len(cc_lines[1]), 30)
+        self.assertEqual(len(cc_lines[0]), 32)
+        self.assertLessEqual(len(cc_lines[1]), 32)
 
     def test_is_interrupted_before_run_turn_cancels_immediately(self):
         """Pre-set is_interrupted flag must cancel run_turn cleanly and reset afterwards."""

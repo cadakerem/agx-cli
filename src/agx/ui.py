@@ -404,6 +404,59 @@ class AGXCompleter(Completer):
                         yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
                 return
 
+            # Orchestrator role/model completion when typing /orchestrator or /orch
+            if text.lower().startswith("/orchestrator ") or text.lower().startswith("/orch "):
+                if "\n" in text:
+                    return
+                tokens = text.split(" ")
+                trailing_space = text.endswith(" ")
+                # tokens[0] is /orchestrator or /orch
+                if len(tokens) == 2:
+                    sub_prefix = tokens[1].lower()
+                    orch_subs = [
+                        ("on", "Enable Orchestrator Mode"),
+                        ("planner", "Select or set the read-only Planner model"),
+                        ("executor", "Select or set the coding Executor model"),
+                        ("fallback", "Configure fallback models for planner/executor"),
+                    ]
+                    for sub_name, sub_desc in orch_subs:
+                        if sub_name.startswith(sub_prefix):
+                            yield Completion(sub_name, start_position=-len(tokens[1]), display=sub_name, display_meta=sub_desc)
+                    return
+
+                sub_cmd = tokens[1].lower()
+                if sub_cmd in ("planner", "executor") and len(tokens) == 3:
+                    arg = tokens[2]
+                    role_models = [m for m in get_active_available_models(discover_local=True) if m["id"] != "orchestrator"]
+                    for idx, m in enumerate(role_models, 1):
+                        num_str = str(idx)
+                        if m["id"].lower().startswith(arg.lower()) or num_str == arg or arg.lower() in m["name"].lower():
+                            yield Completion(m["id"], start_position=-len(arg), display=f"[{num_str}] {m['id']}", display_meta=m["desc"])
+                    return
+
+                if sub_cmd == "fallback":
+                    if len(tokens) == 3:
+                        role_prefix = tokens[2].lower()
+                        for r_name, r_desc in (
+                            ("planner", "Set fallback chain for Planner"),
+                            ("executor", "Set fallback chain for Executor"),
+                        ):
+                            if r_name.startswith(role_prefix):
+                                yield Completion(r_name, start_position=-len(tokens[2]), display=r_name, display_meta=r_desc)
+                        return
+                    if len(tokens) >= 4 and tokens[2].lower() in ("planner", "executor"):
+                        raw_list = "" if (len(tokens) == 4 and trailing_space and tokens[3] == "") else tokens[3]
+                        cur_tok = raw_list.rsplit(",", 1)[-1]
+                        if "none".startswith(cur_tok.lower()):
+                            yield Completion("none", start_position=-len(cur_tok), display="none", display_meta="Clear all fallback models")
+                        role_models = [m for m in get_active_available_models(discover_local=True) if m["id"] != "orchestrator"]
+                        for idx, m in enumerate(role_models, 1):
+                            num_str = str(idx)
+                            if m["id"].lower().startswith(cur_tok.lower()) or num_str == cur_tok or cur_tok.lower() in m["name"].lower():
+                                yield Completion(m["id"], start_position=-len(cur_tok), display=f"[{num_str}] {m['id']}", display_meta=m["desc"])
+                        return
+                return
+
             if " " not in text and "\n" not in text:
                 typed = text.lower()
                 for cmd, desc in SLASH_COMMAND_DEFS.items():
@@ -505,8 +558,8 @@ def print_conversation_compacted(old_tokens: int = 0, new_tokens: int = 0, pct: 
     Renders an Antigravity-style centered full-width divider:
     ────────────────────────────────────── Conversation compacted ───────────────────────────────────────
     """
-    cols = shutil.get_terminal_size().columns
-    safe_cols = max(20, cols - 3)
+    cols = console.width
+    safe_cols = max(20, cols)
     title = " Conversation compacted "
     total_dashes = max(4, safe_cols - len(title))
     left_dashes = total_dashes // 2
@@ -531,7 +584,9 @@ def print_help():
     table.add_row("/agx, /agx-customizations", "/ag, /agy", "Show AGX architecture & customization guide")
     table.add_row("/usage", "/usa, /us", "View live Groq & Nvidia API quota and limits")
     table.add_row("/models", "/mods", "List verified elite coding models table")
-    table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model auto, /model 550b)")
+    table.add_row("/model <id>", "/mo, /mod", "Switch active model (e.g. /model orchestrator, /model 550b)")
+    table.add_row("/orchestrator", "/orch", "Configure Planner & Executor models interactively")
+    table.add_row("/plan <task>", "/pl", "Run read-only Planner -> Approve -> Executor -> Verify workflow")
     table.add_row("/thought", "/th", "View reasoning / chain-of-thought trace of last turn")
     table.add_row("/thinking [on|off]", "/think", "Toggle live streaming of model thinking")
     table.add_row("/compact", "/comp", "Compact conversation history to reclaim context tokens")
@@ -832,7 +887,11 @@ def print_tasks_status():
     console.print(table)
     console.print("[dim]Tip: Use '/kill <task_id>' to terminate a task, or manage_task in agent turns.[/dim]\n")
 
-def print_models(current_model: str):
+def print_models(
+    current_model: str,
+    planner_model: Optional[str] = None,
+    executor_model: Optional[str] = None,
+):
     from agx.config import load_api_keys
     keys = load_api_keys()
 
@@ -861,8 +920,20 @@ def print_models(current_model: str):
         if p == "lmstudio" and not keys.get("LMSTUDIO_BASE_URL"):
             continue
 
-        is_active = (current_model == "auto") or (m["id"] == current_model)
-        status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
+        if current_model in ("auto", "orchestrator") and (planner_model or executor_model):
+            is_p = (m["id"] == planner_model)
+            is_e = (m["id"] == executor_model)
+            if is_p and is_e:
+                status = "[bold green]P+E[/bold green]"
+            elif is_p:
+                status = "[bold green]PLANNER[/bold green]"
+            elif is_e:
+                status = "[bold green]EXECUTOR[/bold green]"
+            else:
+                status = "[dim]STANDBY[/dim]"
+        else:
+            is_active = (current_model == "auto") or (m["id"] == current_model)
+            status = "[bold green]ACTIVE[/bold green]" if is_active else "[dim]STANDBY[/dim]"
         table.add_row(
             status,
             m["id"],
@@ -1037,7 +1108,7 @@ def interactive_select(
         base_left = f"{prefix}{num_str}{label}{active_tag}{badge_str}{effort_text}"
 
         # Strictly clamp the visible line length to prevent terminal auto-wrap
-        max_line_len = max(20, cols - 3)
+        max_line_len = max(20, cols - 1)
 
         if len(base_left) > max_line_len:
             base_left = base_left[:max_line_len - 3] + "..."
@@ -1313,7 +1384,7 @@ class UIStreamHandler:
     def get_live_status_fragments(self, max_cols: Optional[int] = None) -> List[Tuple[str, str]]:
         """Returns prompt_toolkit formatted fragments for the live thinking/tool status line."""
         if max_cols is None:
-            max_cols = max(20, get_live_terminal_columns() - 3)
+            max_cols = max(20, get_live_terminal_columns())
 
         if self._is_thinking and self.thought_start_time is not None:
             char, hex_color = self._THINKING_FRAMES[self._pulse_idx % len(self._THINKING_FRAMES)]
@@ -1374,7 +1445,7 @@ class UIStreamHandler:
             if is_patch_stdout_active():
                 _invalidate_active_prompt_app()
             elif sys.stdout.isatty():
-                max_cols = max(20, get_live_terminal_columns() - 3)
+                max_cols = max(20, get_live_terminal_columns() - 1)
                 if is_thinking:
                     char, hex_color = self._THINKING_FRAMES[self._pulse_idx % len(self._THINKING_FRAMES)]
                     r, g, b = self._hex_to_rgb(hex_color)
@@ -1708,10 +1779,9 @@ def create_prompt_session(
                 if ' ' not in typed:
                     if cand_text.startswith(typed):
                         should_accept = True
-                else:
-                    parts = typed.split(maxsplit=1)
-                    arg = parts[1] if len(parts) > 1 else ""
-                    if arg and (cand_text.startswith(arg) or arg in cand_text):
+                elif not typed.endswith(" "):
+                    last_token = typed.rsplit(" ", 1)[-1]
+                    if last_token and (cand_text.startswith(last_token) or last_token in cand_text):
                         should_accept = True
 
                 if should_accept:
@@ -1833,7 +1903,7 @@ def create_prompt_session(
                 if not handler:
                     return []
                 cols = get_live_terminal_columns()
-                return handler.get_live_status_fragments(max_cols=max(20, cols - 3))
+                return handler.get_live_status_fragments(max_cols=max(20, cols))
 
             live_status_row = ConditionalContainer(
                 Window(
@@ -1854,7 +1924,7 @@ def create_prompt_session(
                 if not steps:
                     return []
                 cols = get_live_terminal_columns()
-                lines = format_steps_checklist_lines(steps, max_cols=max(20, cols - 3))
+                lines = format_steps_checklist_lines(steps, max_cols=max(20, cols))
                 frags: List[Tuple[str, str]] = []
                 for idx_l, line_frags in enumerate(lines):
                     if idx_l > 0:

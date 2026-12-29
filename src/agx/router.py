@@ -133,14 +133,33 @@ class LLMRouter:
         executor_fallbacks: Optional[List[str]] = None,
         persist: bool = True,
     ) -> Dict[str, Any]:
+        meta_modes = {"orchestrator", "orch", "auto", "smart", "hybrid"}
         if planner_model is not None and planner_model.strip():
-            self.planner_model = planner_model.strip()
+            cleaned = planner_model.strip()
+            if cleaned.lower() in meta_modes:
+                raise ValueError(
+                    "Cannot assign meta mode 'orchestrator' as a Planner/Executor model; choose a concrete model ID."
+                )
+            self.planner_model = cleaned
         if executor_model is not None and executor_model.strip():
-            self.executor_model = executor_model.strip()
+            cleaned = executor_model.strip()
+            if cleaned.lower() in meta_modes:
+                raise ValueError(
+                    "Cannot assign meta mode 'orchestrator' as a Planner/Executor model; choose a concrete model ID."
+                )
+            self.executor_model = cleaned
         if planner_fallbacks is not None:
-            self.planner_fallbacks = [str(m).strip() for m in planner_fallbacks if str(m).strip()]
+            self.planner_fallbacks = [
+                str(m).strip()
+                for m in planner_fallbacks
+                if str(m).strip() and str(m).strip().lower() not in meta_modes
+            ]
         if executor_fallbacks is not None:
-            self.executor_fallbacks = [str(m).strip() for m in executor_fallbacks if str(m).strip()]
+            self.executor_fallbacks = [
+                str(m).strip()
+                for m in executor_fallbacks
+                if str(m).strip() and str(m).strip().lower() not in meta_modes
+            ]
         cfg = {
             "planner_model": self.planner_model,
             "executor_model": self.executor_model,
@@ -397,7 +416,12 @@ class LLMRouter:
                     "stream": True
                 }
                 if provider == "gemini":
-                    raw_effort = self.current_effort or ("high" if "high" in model_id.lower() else "low")
+                    if model_id.lower().endswith("-high"):
+                        raw_effort = "high"
+                    elif model_override is not None:
+                        raw_effort = "low"
+                    else:
+                        raw_effort = self.current_effort or "low"
                     # Map extended effort levels cleanly if Gemini OpenAI endpoint expects low/medium/high
                     kwargs["reasoning_effort"] = "high" if raw_effort in ("xhigh", "max") else raw_effort
                 if tools:

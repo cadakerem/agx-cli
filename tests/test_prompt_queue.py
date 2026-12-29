@@ -261,16 +261,14 @@ class TestPromptQueueAndNewTools(unittest.TestCase):
         self.assertIsNone(handler.thinking_thread)
 
     def test_persistent_framed_prompt_message(self):
-        """Ensure prompt message always embeds the top divider line to keep search box framed."""
-        import shutil
-        from prompt_toolkit.formatted_text import HTML
-        cols = shutil.get_terminal_size().columns
-        expected_line = "─" * max(10, cols - 3)
+        """Ensure get_prompt_msg renders a full-width top divider line with zero right gap."""
+        from agx.cli import get_prompt_msg
 
-        # Simulate get_prompt_msg
-        top_line = f'<style fg="#555555">{expected_line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>'
-        html_msg = HTML(top_line)
+        with patch("agx.cli.get_live_terminal_columns", return_value=100):
+            html_msg = get_prompt_msg()
+        expected_line = "─" * 100
         self.assertIn(expected_line, html_msg.value)
+        self.assertNotIn("─" * 101, html_msg.value)
         self.assertIn("&gt; ", html_msg.value)
         self.assertTrue(html_msg.value.startswith('<style fg="#555555">─'))
 

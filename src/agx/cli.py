@@ -56,11 +56,122 @@ enable_windows_vt()
 
 def get_prompt_msg():
     cols = get_live_terminal_columns()
-    line = "─" * max(10, cols - 3)
+    line = "─" * max(1, cols)
     return HTML(f'<style fg="#555555">{line}</style>\n<style fg="#00d7ff"><b>&gt; </b></style>')
 
 
-def parse_model_and_effort(arg: str):
+def _is_interactive_tty() -> bool:
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def get_selectable_role_models(discover_local: bool = True) -> list:
+    """Returns concrete active models (excluding meta 'orchestrator'), renumbered 1..N."""
+    models = [m for m in get_active_available_models(discover_local=discover_local) if m.get("id") != "orchestrator"]
+    renumbered = []
+    for idx, m in enumerate(models, 1):
+        m_copy = dict(m)
+        m_copy["num"] = str(idx)
+        renumbered.append(m_copy)
+    return renumbered
+
+
+def _apply_role_effort(model_id: str, effort: str | None) -> str:
+    if effort and "gemini" in model_id.lower():
+        eff = effort.lower().strip()
+        if eff in ("high", "xhigh", "max") and not model_id.lower().endswith("-high"):
+            return f"{model_id}-high"
+        if eff in ("low", "medium") and model_id.lower().endswith("-high"):
+            return model_id[:-5]
+    return model_id
+
+
+def _pick_orchestrator_role_model(agent: Agent, role: str) -> str | None:
+    options = get_selectable_role_models(discover_local=True)
+    current_model = agent.router.planner_model if role == "planner" else agent.router.executor_model
+    match_id = current_model
+    if current_model.lower() == "gemini/gemini-3.8-flash-high":
+        match_id = "gemini/gemini-3.8-flash"
+        for opt in options:
+            if opt.get("id") == "gemini/gemini-3.8-flash":
+                opt["default_effort"] = "high"
+                break
+    elif current_model.lower() == "gemini/gemini-3.8-flash":
+        for opt in options:
+            if opt.get("id") == "gemini/gemini-3.8-flash":
+                opt["default_effort"] = "low"
+                break
+
+    chosen = interactive_select(
+        title=f"Select Orchestrator {role.capitalize()} Model",
+        options=options,
+        current_id=match_id,
+    )
+    if not chosen:
+        console.print(f"[dim]Keeping {role} model:[/dim] [cyan]{current_model}[/cyan]\n")
+        return None
+
+    model_id = _apply_role_effort(chosen["id"], chosen.get("selected_effort"))
+    kwargs = {"planner_model": model_id} if role == "planner" else {"executor_model": model_id}
+    agent.router.set_orchestrator_models(**kwargs)
+    console.print(f"[bold green]✔ Orchestrator {role.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]\n")
+    return model_id
+
+
+def _configure_orchestrator_interactive(agent: Agent, prompt_from_model_cmd: bool = False) -> None:
+    if prompt_from_model_cmd:
+        p_lbl = agent.format_model_label(agent.router.planner_model, is_auto=True)
+        e_lbl = agent.format_model_label(agent.router.executor_model, is_auto=True)
+        chosen = interactive_select(
+            title="Configure Orchestrator Models",
+            options=[
+                {"id": "keep", "label": f"Keep Current (P: {p_lbl} | E: {e_lbl})", "desc": "Use existing Planner and Executor models"},
+                {"id": "both", "label": "Select Planner & Executor Models", "desc": "Choose Planner first, then Executor"},
+                {"id": "planner", "label": f"Change Planner Model ({p_lbl})", "desc": "Pick read-only architect model"},
+                {"id": "executor", "label": f"Change Executor Model ({e_lbl})", "desc": "Pick coding & verification model"},
+            ],
+            current_id="keep",
+        )
+        if not chosen or chosen["id"] == "keep":
+            return
+        if chosen["id"] == "both":
+            _pick_orchestrator_role_model(agent, "planner")
+            _pick_orchestrator_role_model(agent, "executor")
+        elif chosen["id"] in ("planner", "executor"):
+            _pick_orchestrator_role_model(agent, chosen["id"])
+        return
+
+    while True:
+        p_lbl = agent.format_model_label(agent.router.planner_model, is_auto=True)
+        e_lbl = agent.format_model_label(agent.router.executor_model, is_auto=True)
+        opts = [
+            {"id": "planner", "label": f"Change Planner Model ({p_lbl})", "desc": "Pick read-only architect model"},
+            {"id": "executor", "label": f"Change Executor Model ({e_lbl})", "desc": "Pick coding & verification model"},
+            {"id": "both", "label": "Configure Both (Planner -> Executor)", "desc": "Select Planner and Executor sequentially"},
+        ]
+        if not agent.router.is_orchestrator_mode():
+            opts.append({"id": "on", "label": "Enable Orchestrator Mode", "desc": "Switch active mode to orchestrator"})
+        opts.append({"id": "done", "label": "Done", "desc": "Close orchestrator configuration"})
+        chosen = interactive_select(
+            title="Orchestrator Configuration",
+            options=opts,
+            current_id="planner",
+        )
+        if not chosen or chosen["id"] == "done":
+            return
+        if chosen["id"] == "planner":
+            _pick_orchestrator_role_model(agent, "planner")
+        elif chosen["id"] == "executor":
+            _pick_orchestrator_role_model(agent, "executor")
+        elif chosen["id"] == "both":
+            _pick_orchestrator_role_model(agent, "planner")
+            _pick_orchestrator_role_model(agent, "executor")
+        elif chosen["id"] == "on":
+            agent.router.set_model("orchestrator")
+            agent.last_resolved_model = None
+            console.print("[bold green]✔ Orchestrator Mode enabled.[/bold green]\n")
+
+
+def parse_model_and_effort(arg: str, allow_orchestrator: bool = True):
     """Parses '<model_query> [effort]' using shared SUPPORTED_EFFORTS."""
     parts = arg.strip().split()
     effort = None
@@ -69,7 +180,7 @@ def parse_model_and_effort(arg: str):
         model_query = " ".join(parts[:-1])
     else:
         model_query = arg
-    return resolve_model_argument(model_query), effort
+    return resolve_model_argument(model_query, allow_orchestrator=allow_orchestrator), effort
 
 
 def get_active_prompt_app():
@@ -123,9 +234,10 @@ def make_toolbar(agent: Agent):
     def toolbar():
         try:
             cols = get_live_terminal_columns()
-            max_line_len = max(20, cols - 3)
-            # Use cols - 3 to strictly prevent Windows console auto-wrap and ghost lines
-            line = "─" * max(10, max_line_len)
+            # get_live_terminal_columns() already returns prompt_toolkit's safe screen width
+            # (Win32Output.get_size() already reserves 1 column on Windows).
+            max_line_len = max(1, cols)
+            line = "─" * max_line_len
 
             now = time.time()
             last_ctrl_c = getattr(agent, "_last_ctrl_c", 0.0)
@@ -253,12 +365,19 @@ def make_toolbar(agent: Agent):
             return ""
     return toolbar
 
-def resolve_model_argument(arg: str) -> str:
+def resolve_model_argument(arg: str, allow_orchestrator: bool = True) -> str:
     arg_clean = arg.strip().lower()
     if not arg_clean:
         return "orchestrator"
 
-    active_models = get_active_available_models()
+    if arg_clean in ["auto", "smart", "hybrid", "orchestrator", "orch"]:
+        return "orchestrator"
+
+    active_models = (
+        get_active_available_models()
+        if allow_orchestrator
+        else get_selectable_role_models(discover_local=False)
+    )
     # 1. Match by number [1-N] among active models first
     for m in active_models:
         if m["num"] == arg_clean:
@@ -269,11 +388,10 @@ def resolve_model_argument(arg: str) -> str:
         if m["id"].lower() == arg_clean:
             return m["id"]
     for m in AVAILABLE_MODELS:
+        if not allow_orchestrator and m["id"] == "orchestrator":
+            continue
         if m["id"].lower() == arg_clean:
             return m["id"]
-
-    if arg_clean in ["auto", "smart", "hybrid", "orchestrator", "orch"]:
-        return "orchestrator"
 
     # Explicit provider prefixes ALWAYS win (prevent e.g. ollama/codestral -> mistral)
     if any(arg_clean.startswith(p) for p in (
@@ -648,7 +766,11 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
     elif cmd == "/usage":
         TRACKER.render_usage_panel()
     elif cmd == "/models":
-        print_models(agent.router.current_model)
+        print_models(
+            agent.router.current_model,
+            planner_model=getattr(agent.router, "planner_model", None),
+            executor_model=getattr(agent.router, "executor_model", None),
+        )
     elif cmd == "/mcp":
         from agx.mcp_client import MCP_MANAGER
         sub = (arg or "").strip().lower()
@@ -707,20 +829,24 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                 box=ROUNDED,
             ))
             console.print()
+            if _is_interactive_tty():
+                _configure_orchestrator_interactive(agent, prompt_from_model_cmd=False)
         elif sub == "on":
             agent.router.set_model("orchestrator")
             agent.last_resolved_model = None
             console.print("[bold green]✔ Orchestrator Mode enabled.[/bold green]\n")
         elif sub in ("planner", "executor"):
             if not rest:
-                console.print(f"[yellow]Usage: /orchestrator {sub} <model> [effort][/yellow]\n")
+                _pick_orchestrator_role_model(agent, sub)
             else:
-                model_id, effort = parse_model_and_effort(rest)
-                if effort and "gemini" in model_id.lower() and effort == "high" and not model_id.endswith("-high"):
-                    model_id = f"{model_id}-high"
-                kwargs = {"planner_model": model_id} if sub == "planner" else {"executor_model": model_id}
-                agent.router.set_orchestrator_models(**kwargs)
-                console.print(f"[bold green]✔ Orchestrator {sub.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]\n")
+                model_id, effort = parse_model_and_effort(rest, allow_orchestrator=False)
+                if model_id == "orchestrator":
+                    console.print(f"[bold red]Cannot assign 'orchestrator' as a {sub} model. Choose a concrete model.[/bold red]\n")
+                else:
+                    model_id = _apply_role_effort(model_id, effort)
+                    kwargs = {"planner_model": model_id} if sub == "planner" else {"executor_model": model_id}
+                    agent.router.set_orchestrator_models(**kwargs)
+                    console.print(f"[bold green]✔ Orchestrator {sub.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]\n")
         elif sub == "fallback":
             fb_parts = rest.split(maxsplit=1)
             if len(fb_parts) < 2 or fb_parts[0].lower() not in ("planner", "executor"):
@@ -728,7 +854,18 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             else:
                 role_name = fb_parts[0].lower()
                 raw_list = fb_parts[1].strip()
-                fbs = [] if raw_list.lower() in ("none", "-", "clear") else [resolve_model_argument(x.strip()) for x in raw_list.split(",") if x.strip()]
+                if raw_list.lower() in ("none", "-", "clear"):
+                    fbs = []
+                else:
+                    fbs = []
+                    for x in raw_list.split(","):
+                        if not x.strip():
+                            continue
+                        resolved_fb = resolve_model_argument(x.strip(), allow_orchestrator=False)
+                        if resolved_fb == "orchestrator":
+                            console.print(f"[yellow]Skipping invalid fallback 'orchestrator' for {role_name}.[/yellow]")
+                            continue
+                        fbs.append(resolved_fb)
                 kwargs = {"planner_fallbacks": fbs} if role_name == "planner" else {"executor_fallbacks": fbs}
                 agent.router.set_orchestrator_models(**kwargs)
                 console.print(f"[bold green]✔ {role_name.capitalize()} fallbacks set to:[/bold green] [dim]{', '.join(fbs) or '(none)'}[/dim]\n")
@@ -815,7 +952,9 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             model_arg, effort = parse_model_and_effort(arg)
 
         agent.router.set_model(model_arg, effort=effort)
-        agent.last_resolved_model = model_arg if model_arg != "auto" else None
+        agent.last_resolved_model = None if model_arg in ("auto", "orchestrator") else model_arg
+        if not arg and model_arg == "orchestrator" and _is_interactive_tty():
+            _configure_orchestrator_interactive(agent, prompt_from_model_cmd=True)
         display_name = agent.get_model_display_name()
         effort_badge = f" [bold yellow][Effort: {effort.upper()}][/bold yellow]" if effort else ""
         console.print(f"[bold green]✔ Active model set to:[/bold green] [bold cyan]{model_arg}[/bold cyan] [dim]({display_name})[/dim]{effort_badge}\n")

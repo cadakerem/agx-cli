@@ -1067,6 +1067,70 @@ class TestOrchestratorMode(unittest.TestCase):
             orch.plan_phase("plan plain")
             self.assertEqual(captured[-1]["reasoning_effort"], "low")
 
+    def test_issue14_manual_switch_resets_effort_and_labels_escape_markup(self):
+        import io
+        from rich.console import Console
+
+        cfg_file = self.tmp_path / "orchestrator.json"
+        cfg_file.write_text(
+            json.dumps({
+                "planner_model": "gemini/gemini-3.8-flash",
+                "executor_model": "gemini/gemini-3.8-flash-high",
+            }),
+            encoding="utf-8",
+        )
+        captured = []
+
+        def _fake_create(**kwargs):
+            captured.append(kwargs)
+            ch = MagicMock()
+            ch.choices = [MagicMock()]
+            ch.choices[0].delta.content = "ok"
+            ch.choices[0].delta.reasoning_content = None
+            ch.choices[0].delta.tool_calls = None
+            raw = MagicMock()
+            raw.headers = {}
+            raw.parse.return_value = [ch]
+            return raw
+
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file):
+            router = LLMRouter(current_model="orchestrator")
+            mock_gem = MagicMock()
+            mock_gem.chat.completions.with_raw_response.create.side_effect = _fake_create
+            router.clients["gemini"] = mock_gem
+            agent = Agent(router=router, workspace=str(self.tmp_path))
+
+            # 1. Run -high executor turn -> sets current_effort='high'
+            router.stream_completion(messages=[{"role": "user", "content": "hi"}])
+            self.assertEqual(router.current_effort, "high")
+            self.assertEqual(captured[-1]["reasoning_effort"], "high")
+
+            # 2. Display labels & toolbar must match resolve_role_effort (planner [LOW], NOT [HIGH])
+            disp = agent.get_model_display_name()
+            self.assertIn("P: Google Gemini 3.8 Flash [LOW]", disp)
+            self.assertIn("E: Google Gemini 3.8 Flash [HIGH]", disp)
+            with patch("agx.cli.get_live_terminal_columns", return_value=140):
+                tb_val = make_toolbar(agent)().value
+            self.assertIn("[LOW]", tb_val)
+            self.assertIn("[HIGH]", tb_val)
+
+            # 3. /orchestrator panel must render literal [low] and [high] instead of swallowing Rich tags
+            buf = io.StringIO()
+            test_console = Console(file=buf, force_terminal=False, width=120)
+            with patch("agx.cli.console", test_console), patch("agx.cli._is_interactive_tty", return_value=False):
+                handle_slash_command("/orchestrator", agent)
+            panel_out = buf.getvalue()
+            self.assertIn("[low]", panel_out)
+            self.assertIn("[high]", panel_out)
+
+            # 4. Switching manually to plain flash must reset current_effort to 'low'
+            handle_slash_command("/model gemini/gemini-3.8-flash", agent)
+            self.assertEqual(router.current_effort, "low")
+            self.assertIsNone(router.pinned_effort)
+            router.stream_completion(messages=[{"role": "user", "content": "manual"}])
+            self.assertEqual(captured[-1]["reasoning_effort"], "low")
+
 
 if __name__ == "__main__":
     unittest.main()

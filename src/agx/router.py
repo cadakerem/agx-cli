@@ -402,8 +402,7 @@ class LLMRouter:
             self.pinned_effort = "high"
         elif "gemini" in model_id.lower():
             self.pinned_effort = None
-            if not getattr(self, "current_effort", None):
-                self.current_effort = "low"
+            self.current_effort = "low"
         else:
             self.current_effort = None
             self.pinned_effort = None

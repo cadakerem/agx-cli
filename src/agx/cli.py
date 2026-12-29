@@ -306,9 +306,13 @@ def make_toolbar(agent: Agent):
             )
             if is_orch:
                 mode_name = "orch"
-                pinned = getattr(agent.router, "pinned_effort", None)
-                p_eff = pinned or (agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None)
-                e_eff = pinned or (agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None)
+                if hasattr(agent.router, "resolve_role_effort"):
+                    p_eff = agent.router.resolve_role_effort("planner")
+                    e_eff = agent.router.resolve_role_effort("executor")
+                else:
+                    pinned = getattr(agent.router, "pinned_effort", None)
+                    p_eff = pinned or (agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None)
+                    e_eff = pinned or (agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None)
                 p_short = agent.format_model_label(getattr(agent.router, "planner_model", "gemini/gemini-3.8-flash-high"), is_auto=True, effort=p_eff)
                 e_short = agent.format_model_label(getattr(agent.router, "executor_model", "openai/gpt-oss-120b"), is_auto=True, effort=e_eff)
                 shown_model = f"P:{p_short} / E:{e_short}"
@@ -837,10 +841,14 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             all_warns = list(getattr(agent.router, "non_local_warnings", []) or []) + list(getattr(agent.router, "config_warnings", []) or [])
             if all_warns:
                 warnings_block = "\n" + "\n".join(f"[bold yellow]⚠️  {w}[/bold yellow]" for w in all_warns) + "\n"
-            p_eff = agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None
-            e_eff = agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None
-            p_eff_str = f" [{p_eff}]" if p_eff and "gemini" in agent.router.planner_model.lower() else ""
-            e_eff_str = f" [{e_eff}]" if e_eff and "gemini" in agent.router.executor_model.lower() else ""
+            if hasattr(agent.router, "resolve_role_effort"):
+                p_eff = agent.router.resolve_role_effort("planner")
+                e_eff = agent.router.resolve_role_effort("executor")
+            else:
+                p_eff = agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None
+                e_eff = agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None
+            p_eff_str = f" \\[{p_eff}]" if p_eff and "gemini" in agent.router.planner_model.lower() else ""
+            e_eff_str = f" \\[{e_eff}]" if e_eff and "gemini" in agent.router.executor_model.lower() else ""
             console.print(Panel(
                 f"[bold white]Mode:[/] [cyan]{agent.router.current_model}[/cyan]\n"
                 f"[bold white]Planner (read-only):[/] [green]{agent.router.planner_model}{p_eff_str}[/green]\n"

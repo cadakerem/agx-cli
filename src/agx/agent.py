@@ -242,9 +242,13 @@ class Agent:
     def get_model_display_name(self) -> str:
         model_id = self.router.current_model
         if hasattr(self.router, "is_orchestrator_mode") and self.router.is_orchestrator_mode():
-            pinned = getattr(self.router, "pinned_effort", None)
-            p_eff = pinned or (self.router.get_role_effort("planner") if hasattr(self.router, "get_role_effort") else None)
-            e_eff = pinned or (self.router.get_role_effort("executor") if hasattr(self.router, "get_role_effort") else None)
+            if hasattr(self.router, "resolve_role_effort"):
+                p_eff = self.router.resolve_role_effort("planner")
+                e_eff = self.router.resolve_role_effort("executor")
+            else:
+                pinned = getattr(self.router, "pinned_effort", None)
+                p_eff = pinned or (self.router.get_role_effort("planner") if hasattr(self.router, "get_role_effort") else None)
+                e_eff = pinned or (self.router.get_role_effort("executor") if hasattr(self.router, "get_role_effort") else None)
             p_label = self.format_model_label(self.router.planner_model, is_auto=True, effort=p_eff)
             e_label = self.format_model_label(self.router.executor_model, is_auto=True, effort=e_eff)
             return f"orchestrator (P: {p_label} | E: {e_label})"

@@ -582,16 +582,22 @@ def load_orchestrator_config(keys: Optional[Dict[str, str]] = None) -> Dict[str,
         try:
             data = json.loads(ORCHESTRATOR_CONFIG_FILE.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                planner_loaded_valid = False
+                executor_loaded_valid = False
                 if isinstance(data.get("planner_model"), str):
                     pm = data["planner_model"].strip()
                     if pm and pm.lower() not in META_MODEL_MODES:
                         cfg["planner_model"] = pm
+                        planner_loaded_valid = True
                 if isinstance(data.get("executor_model"), str):
                     em = data["executor_model"].strip()
                     if em and em.lower() not in META_MODEL_MODES:
                         cfg["executor_model"] = em
-                cfg["planner_effort"] = _normalize_effort(data.get("planner_effort"))
-                cfg["executor_effort"] = _normalize_effort(data.get("executor_effort"))
+                        executor_loaded_valid = True
+                if planner_loaded_valid:
+                    cfg["planner_effort"] = _normalize_effort(data.get("planner_effort"))
+                if executor_loaded_valid:
+                    cfg["executor_effort"] = _normalize_effort(data.get("executor_effort"))
                 if isinstance(data.get("planner_fallbacks"), list):
                     cfg["planner_fallbacks"] = [
                         str(m).strip()

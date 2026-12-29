@@ -124,6 +124,7 @@ class LLMRouter:
         orch_cfg = load_orchestrator_config()
         default_planner, default_executor = get_default_role_models()
 
+        planner_from_cfg = False
         raw_planner = (planner_model if planner_model is not None else orch_cfg["planner_model"]).strip()
         if not raw_planner or raw_planner.lower() in META_MODEL_MODES:
             warn_msg = f"Invalid planner model '{raw_planner}' ignored; falling back to default '{default_planner}'."
@@ -132,7 +133,9 @@ class LLMRouter:
             self.planner_model = default_planner
         else:
             self.planner_model = raw_planner
+            planner_from_cfg = planner_model is None
 
+        executor_from_cfg = False
         raw_executor = (executor_model if executor_model is not None else orch_cfg["executor_model"]).strip()
         if not raw_executor or raw_executor.lower() in META_MODEL_MODES:
             warn_msg = f"Invalid executor model '{raw_executor}' ignored; falling back to default '{default_executor}'."
@@ -141,6 +144,7 @@ class LLMRouter:
             self.executor_model = default_executor
         else:
             self.executor_model = raw_executor
+            executor_from_cfg = executor_model is None
 
         raw_p_fbs = list(planner_fallbacks) if planner_fallbacks is not None else list(orch_cfg["planner_fallbacks"])
         self.planner_fallbacks = []
@@ -168,8 +172,16 @@ class LLMRouter:
                 continue
             self.executor_fallbacks.append(ms)
 
-        raw_p_eff = planner_effort if planner_effort is not None else orch_cfg.get("planner_effort")
-        raw_e_eff = executor_effort if executor_effort is not None else orch_cfg.get("executor_effort")
+        raw_p_eff = (
+            planner_effort
+            if planner_effort is not None
+            else (orch_cfg.get("planner_effort") if planner_from_cfg else None)
+        )
+        raw_e_eff = (
+            executor_effort
+            if executor_effort is not None
+            else (orch_cfg.get("executor_effort") if executor_from_cfg else None)
+        )
         self.planner_effort: Optional[str] = (
             raw_p_eff.strip().lower()
             if isinstance(raw_p_eff, str) and raw_p_eff.strip().lower() in SUPPORTED_EFFORTS
@@ -184,6 +196,22 @@ class LLMRouter:
         self.clients: Dict[str, OpenAI] = {}
         self.non_local_warnings: List[str] = []
         self._init_clients()
+
+    def resolve_role_effort(self, role: str, model_id: Optional[str] = None) -> Optional[str]:
+        """Resolves effective effort: pinned_effort > saved role effort > model default."""
+        r = (role or "executor").lower().strip()
+        target_model = (model_id or (self.planner_model if r == "planner" else self.executor_model)).strip()
+        pinned = getattr(self, "pinned_effort", None)
+        if pinned:
+            return pinned
+        saved = self.planner_effort if r == "planner" else self.executor_effort
+        if saved:
+            return saved
+        if target_model.lower().endswith("-high"):
+            return "high"
+        if self.get_provider_for_model(target_model) == "gemini":
+            return "low"
+        return None
 
     def get_role_effort(self, role: str) -> Optional[str]:
         r = (role or "executor").lower().strip()
@@ -412,18 +440,7 @@ class LLMRouter:
             candidate_models = self.get_role_models("executor")
             primary_model = candidate_models[0]
             route_reason = f"Orchestrator Executor ({primary_model})"
-            pinned_effort = getattr(self, "pinned_effort", None)
-            role_effort = self.get_role_effort("executor")
-            if role_effort:
-                self.current_effort = role_effort
-            elif pinned_effort:
-                self.current_effort = pinned_effort
-            elif "high" in primary_model.lower():
-                self.current_effort = "high"
-            elif primary_model == "gemini/gemini-3.8-flash":
-                self.current_effort = "low"
-            else:
-                self.current_effort = None
+            self.current_effort = self.resolve_role_effort("executor", primary_model)
             if on_route_selected:
                 on_route_selected(primary_model, route_reason)
         else:

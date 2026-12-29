@@ -928,6 +928,145 @@ class TestOrchestratorMode(unittest.TestCase):
             self.assertEqual(loaded_cfg["planner_fallbacks"], ["openai/gpt-oss-120b"])
             self.assertEqual(loaded_cfg["executor_fallbacks"], [])
 
+    def test_issue13_explicit_pinned_effort_overrides_saved_role_effort(self):
+        cfg_file = self.tmp_path / "orchestrator.json"
+        cfg_file.write_text(
+            json.dumps({
+                "planner_model": "gemini/gemini-3.8-flash",
+                "planner_effort": "low",
+                "executor_model": "gemini/gemini-3.8-flash",
+                "executor_effort": "low",
+            }),
+            encoding="utf-8",
+        )
+        captured = []
+
+        def _fake_create(**kwargs):
+            captured.append(kwargs)
+            ch = MagicMock()
+            ch.choices = [MagicMock()]
+            ch.choices[0].delta.content = '<PLAN_JSON>{"summary":"ok","steps":[{"id":1,"title":"s","files":[],"instructions":"i","acceptance":"a"}],"verify_commands":[]}</PLAN_JSON>'
+            ch.choices[0].delta.reasoning_content = None
+            ch.choices[0].delta.tool_calls = None
+            raw = MagicMock()
+            raw.headers = {}
+            raw.parse.return_value = [ch]
+            return raw
+
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file):
+            router = LLMRouter(current_model="orchestrator")
+            mock_gem = MagicMock()
+            mock_gem.chat.completions.with_raw_response.create.side_effect = _fake_create
+            router.clients["gemini"] = mock_gem
+
+            router.set_model("orchestrator", effort="high")
+
+            # Normal executor chat turn must honor explicit pinned_effort over saved low
+            router.stream_completion(messages=[{"role": "user", "content": "hi"}])
+            self.assertEqual(captured[-1]["reasoning_effort"], "high")
+
+            # Orchestrator plan_phase and execute_phase must both honor pinned_effort
+            orch = Orchestrator(router=router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+            plan = orch.plan_phase("plan high")
+            self.assertEqual(captured[-1]["reasoning_effort"], "high")
+            orch.execute_phase(plan, approved_hash=plan.plan_hash)
+            self.assertEqual(captured[-1]["reasoning_effort"], "high")
+
+    def test_issue13_cli_override_and_corrupt_config_do_not_inherit_stale_effort(self):
+        cfg_file = self.tmp_path / "orchestrator.json"
+        cfg_file.write_text(
+            json.dumps({
+                "planner_model": "gemini/gemini-3.8-flash-high",
+                "planner_effort": "high",
+                "executor_model": "gemini/gemini-3.8-flash-high",
+                "executor_effort": "high",
+            }),
+            encoding="utf-8",
+        )
+        captured = []
+
+        def _fake_create(**kwargs):
+            captured.append(kwargs)
+            ch = MagicMock()
+            ch.choices = [MagicMock()]
+            ch.choices[0].delta.content = '<PLAN_JSON>{"summary":"ok","steps":[{"id":1,"title":"s","files":[],"instructions":"i","acceptance":"a"}],"verify_commands":[]}</PLAN_JSON>'
+            ch.choices[0].delta.reasoning_content = None
+            ch.choices[0].delta.tool_calls = None
+            raw = MagicMock()
+            raw.headers = {}
+            raw.parse.return_value = [ch]
+            return raw
+
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file):
+            # CLI override --planner gemini/gemini-3.8-flash must NOT inherit saved 'high'
+            router = LLMRouter(current_model="orchestrator", planner_model="gemini/gemini-3.8-flash")
+            self.assertIsNone(router.planner_effort)
+            self.assertEqual(router.resolve_role_effort("planner"), "low")
+            mock_gem = MagicMock()
+            mock_gem.chat.completions.with_raw_response.create.side_effect = _fake_create
+            router.clients["gemini"] = mock_gem
+
+            orch = Orchestrator(router=router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+            orch.plan_phase("plan low")
+            self.assertEqual(captured[-1]["reasoning_effort"], "low")
+
+            # Invalid meta-mode fallback must NOT inherit saved 'medium'
+            cfg_file.write_text(
+                json.dumps({"planner_model": "gemini/gemini-3.8-flash", "planner_effort": "medium"}),
+                encoding="utf-8",
+            )
+            router_bad = LLMRouter(current_model="orchestrator", planner_model="orchestrator")
+            self.assertNotEqual(router_bad.planner_effort, "medium")
+
+            # Corrupted orchestrator.json with meta-mode drops stale effort
+            cfg_file.write_text(
+                json.dumps({"planner_model": "orchestrator", "planner_effort": "high"}),
+                encoding="utf-8",
+            )
+            self.assertIsNone(config.load_orchestrator_config()["planner_effort"])
+
+    def test_issue13_no_effort_leak_from_high_executor_to_plain_planner(self):
+        cfg_file = self.tmp_path / "orchestrator.json"
+        # Legacy config without effort fields
+        cfg_file.write_text(
+            json.dumps({
+                "planner_model": "gemini/gemini-3.8-flash",
+                "executor_model": "gemini/gemini-3.8-flash-high",
+            }),
+            encoding="utf-8",
+        )
+        captured = []
+
+        def _fake_create(**kwargs):
+            captured.append(kwargs)
+            ch = MagicMock()
+            ch.choices = [MagicMock()]
+            ch.choices[0].delta.content = '<PLAN_JSON>{"summary":"ok","steps":[{"id":1,"title":"s","files":[],"instructions":"i","acceptance":"a"}],"verify_commands":[]}</PLAN_JSON>'
+            ch.choices[0].delta.reasoning_content = None
+            ch.choices[0].delta.tool_calls = None
+            raw = MagicMock()
+            raw.headers = {}
+            raw.parse.return_value = [ch]
+            return raw
+
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file):
+            router = LLMRouter(current_model="orchestrator")
+            mock_gem = MagicMock()
+            mock_gem.chat.completions.with_raw_response.create.side_effect = _fake_create
+            router.clients["gemini"] = mock_gem
+
+            # Normal chat turn uses -high executor -> high
+            router.stream_completion(messages=[{"role": "user", "content": "hi"}])
+            self.assertEqual(captured[-1]["reasoning_effort"], "high")
+
+            # Next planner call uses plain flash -> must be low (no cross-role leak!)
+            orch = Orchestrator(router=router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+            orch.plan_phase("plan plain")
+            self.assertEqual(captured[-1]["reasoning_effort"], "low")
+
 
 if __name__ == "__main__":
     unittest.main()

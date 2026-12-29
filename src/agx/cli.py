@@ -306,8 +306,9 @@ def make_toolbar(agent: Agent):
             )
             if is_orch:
                 mode_name = "orch"
-                p_eff = agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None
-                e_eff = agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None
+                pinned = getattr(agent.router, "pinned_effort", None)
+                p_eff = pinned or (agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None)
+                e_eff = pinned or (agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None)
                 p_short = agent.format_model_label(getattr(agent.router, "planner_model", "gemini/gemini-3.8-flash-high"), is_auto=True, effort=p_eff)
                 e_short = agent.format_model_label(getattr(agent.router, "executor_model", "openai/gpt-oss-120b"), is_auto=True, effort=e_eff)
                 shown_model = f"P:{p_short} / E:{e_short}"

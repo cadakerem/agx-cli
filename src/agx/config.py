@@ -518,6 +518,7 @@ VERIFIED_CODING_MODELS = [
 DEFAULT_MODEL = "orchestrator"
 SUPPORTED_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 LEGACY_AUTO_ALIASES = {"auto", "smart", "hybrid"}
+META_MODEL_MODES = {"orchestrator", "orch", "auto", "smart", "hybrid"}
 ORCHESTRATOR_CONFIG_FILE = CONFIG_DIR / "orchestrator.json"
 PLANS_DIR = CONFIG_DIR / "plans"
 
@@ -558,12 +559,22 @@ def get_default_role_models(keys: Optional[Dict[str, str]] = None) -> Tuple[str,
     return planner, executor
 
 
+def _normalize_effort(val: Any) -> Optional[str]:
+    if isinstance(val, str):
+        eff = val.strip().lower()
+        if eff in SUPPORTED_EFFORTS:
+            return eff
+    return None
+
+
 def load_orchestrator_config(keys: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Loads persisted Orchestrator Planner/Executor configuration merged with defaults."""
     default_planner, default_executor = get_default_role_models(keys=keys)
     cfg: Dict[str, Any] = {
         "planner_model": default_planner,
         "executor_model": default_executor,
+        "planner_effort": None,
+        "executor_effort": None,
         "planner_fallbacks": [],
         "executor_fallbacks": [],
     }
@@ -571,14 +582,28 @@ def load_orchestrator_config(keys: Optional[Dict[str, str]] = None) -> Dict[str,
         try:
             data = json.loads(ORCHESTRATOR_CONFIG_FILE.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                if isinstance(data.get("planner_model"), str) and data["planner_model"].strip():
-                    cfg["planner_model"] = data["planner_model"].strip()
-                if isinstance(data.get("executor_model"), str) and data["executor_model"].strip():
-                    cfg["executor_model"] = data["executor_model"].strip()
+                if isinstance(data.get("planner_model"), str):
+                    pm = data["planner_model"].strip()
+                    if pm and pm.lower() not in META_MODEL_MODES:
+                        cfg["planner_model"] = pm
+                if isinstance(data.get("executor_model"), str):
+                    em = data["executor_model"].strip()
+                    if em and em.lower() not in META_MODEL_MODES:
+                        cfg["executor_model"] = em
+                cfg["planner_effort"] = _normalize_effort(data.get("planner_effort"))
+                cfg["executor_effort"] = _normalize_effort(data.get("executor_effort"))
                 if isinstance(data.get("planner_fallbacks"), list):
-                    cfg["planner_fallbacks"] = [str(m).strip() for m in data["planner_fallbacks"] if str(m).strip()]
+                    cfg["planner_fallbacks"] = [
+                        str(m).strip()
+                        for m in data["planner_fallbacks"]
+                        if str(m).strip() and str(m).strip().lower() not in META_MODEL_MODES
+                    ]
                 if isinstance(data.get("executor_fallbacks"), list):
-                    cfg["executor_fallbacks"] = [str(m).strip() for m in data["executor_fallbacks"] if str(m).strip()]
+                    cfg["executor_fallbacks"] = [
+                        str(m).strip()
+                        for m in data["executor_fallbacks"]
+                        if str(m).strip() and str(m).strip().lower() not in META_MODEL_MODES
+                    ]
         except Exception:
             pass
     return cfg
@@ -591,8 +616,18 @@ def save_orchestrator_config(cfg: Dict[str, Any]) -> Path:
         {
             "planner_model": str(cfg.get("planner_model") or "").strip(),
             "executor_model": str(cfg.get("executor_model") or "").strip(),
-            "planner_fallbacks": [str(m).strip() for m in (cfg.get("planner_fallbacks") or []) if str(m).strip()],
-            "executor_fallbacks": [str(m).strip() for m in (cfg.get("executor_fallbacks") or []) if str(m).strip()],
+            "planner_effort": _normalize_effort(cfg.get("planner_effort")),
+            "executor_effort": _normalize_effort(cfg.get("executor_effort")),
+            "planner_fallbacks": [
+                str(m).strip()
+                for m in (cfg.get("planner_fallbacks") or [])
+                if str(m).strip() and str(m).strip().lower() not in META_MODEL_MODES
+            ],
+            "executor_fallbacks": [
+                str(m).strip()
+                for m in (cfg.get("executor_fallbacks") or [])
+                if str(m).strip() and str(m).strip().lower() not in META_MODEL_MODES
+            ],
         },
         indent=2,
     )

@@ -318,6 +318,16 @@ def get_active_available_models(discover_local: bool = False) -> List[Dict[str, 
 
     return active_models
 
+def _matches_model_query(m: Dict[str, Any], num_str: str, query: str) -> bool:
+    q = query.strip()
+    if not q:
+        return True
+    if q.isdigit():
+        return num_str == q
+    q_lower = q.lower()
+    return m["id"].lower().startswith(q_lower) or q_lower in m["name"].lower()
+
+
 class AGXCompleter(Completer):
     """
     Unified Completer for AGX:
@@ -400,7 +410,7 @@ class AGXCompleter(Completer):
                 parts = text.split(maxsplit=1)
                 arg = parts[1] if len(parts) > 1 else ""
                 for m in get_active_available_models(discover_local=True):
-                    if m["id"].lower().startswith(arg.lower()) or m["num"] == arg or arg.lower() in m["name"].lower():
+                    if _matches_model_query(m, m["num"], arg):
                         yield Completion(m["id"], start_position=-len(arg), display=f"[{m['num']}] {m['id']}", display_meta=m["desc"])
                 return
 
@@ -430,7 +440,7 @@ class AGXCompleter(Completer):
                     role_models = [m for m in get_active_available_models(discover_local=True) if m["id"] != "orchestrator"]
                     for idx, m in enumerate(role_models, 1):
                         num_str = str(idx)
-                        if m["id"].lower().startswith(arg.lower()) or num_str == arg or arg.lower() in m["name"].lower():
+                        if _matches_model_query(m, num_str, arg):
                             yield Completion(m["id"], start_position=-len(arg), display=f"[{num_str}] {m['id']}", display_meta=m["desc"])
                     return
 
@@ -452,7 +462,7 @@ class AGXCompleter(Completer):
                         role_models = [m for m in get_active_available_models(discover_local=True) if m["id"] != "orchestrator"]
                         for idx, m in enumerate(role_models, 1):
                             num_str = str(idx)
-                            if m["id"].lower().startswith(cur_tok.lower()) or num_str == cur_tok or cur_tok.lower() in m["name"].lower():
+                            if _matches_model_query(m, num_str, cur_tok):
                                 yield Completion(m["id"], start_position=-len(cur_tok), display=f"[{num_str}] {m['id']}", display_meta=m["desc"])
                         return
                 return
@@ -1781,7 +1791,12 @@ def create_prompt_session(
                         should_accept = True
                 elif not typed.endswith(" "):
                     last_token = typed.rsplit(" ", 1)[-1]
-                    if last_token and (cand_text.startswith(last_token) or last_token in cand_text):
+                    sub_token = last_token.rsplit(",", 1)[-1]
+                    if sub_token.isdigit():
+                        disp = getattr(top_cand, "display_text", "") or ""
+                        if disp.startswith(f"[{sub_token}] "):
+                            should_accept = True
+                    elif sub_token and (cand_text.startswith(sub_token) or sub_token in cand_text):
                         should_accept = True
 
                 if should_accept:

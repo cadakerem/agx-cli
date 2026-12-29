@@ -566,9 +566,13 @@ class TelegramRemoteBridge:
                     return
                 try:
                     from agx.cli import parse_model_and_effort
-                    target, effort = parse_model_and_effort(arg)
+                    try:
+                        target, effort = parse_model_and_effort(arg)
+                    except ValueError as e:
+                        self.client.send_message(chat_id, f"❌ {e}")
+                        return
                     self.agent.router.set_model(target, effort=effort)
-                    self.agent.last_resolved_model = target if target != "auto" else None
+                    self.agent.last_resolved_model = None if target in ("auto", "orchestrator") else target
                     new_name = self.agent.get_model_display_name()
                     console.print(f"[cyan]● Remote Model Switch:[/cyan] {target} ({new_name})")
                     self.client.send_message(chat_id, f"✔ *Active model set to*: `{new_name}` (`{target}`)")

@@ -75,30 +75,34 @@ def get_selectable_role_models(discover_local: bool = True) -> list:
     return renumbered
 
 
-def _apply_role_effort(model_id: str, effort: str | None) -> str:
-    if effort and "gemini" in model_id.lower():
-        eff = effort.lower().strip()
-        if eff in ("high", "xhigh", "max") and not model_id.lower().endswith("-high"):
-            return f"{model_id}-high"
-        if eff in ("low", "medium") and model_id.lower().endswith("-high"):
-            return model_id[:-5]
-    return model_id
+def _apply_role_effort(model_id: str, effort: str | None) -> tuple[str, str | None]:
+    if "gemini" in model_id.lower():
+        if effort:
+            eff = effort.lower().strip()
+            if eff in ("high", "xhigh", "max"):
+                return (f"{model_id}-high" if not model_id.lower().endswith("-high") else model_id, eff)
+            if eff in ("low", "medium"):
+                return (model_id[:-5] if model_id.lower().endswith("-high") else model_id, eff)
+        return (model_id, "high" if model_id.lower().endswith("-high") else "low")
+    return (model_id, None)
 
 
 def _pick_orchestrator_role_model(agent: Agent, role: str) -> str | None:
     options = get_selectable_role_models(discover_local=True)
     current_model = agent.router.planner_model if role == "planner" else agent.router.executor_model
+    current_effort = agent.router.get_role_effort(role) if hasattr(agent.router, "get_role_effort") else None
     match_id = current_model
-    if current_model.lower() == "gemini/gemini-3.8-flash-high":
-        match_id = "gemini/gemini-3.8-flash"
+    if "gemini" in current_model.lower():
+        if current_model.lower() == "gemini/gemini-3.8-flash-high":
+            match_id = "gemini/gemini-3.8-flash"
+        target_eff = (
+            current_effort
+            if current_effort in ("low", "medium", "high")
+            else ("high" if current_model.lower().endswith("-high") else "low")
+        )
         for opt in options:
             if opt.get("id") == "gemini/gemini-3.8-flash":
-                opt["default_effort"] = "high"
-                break
-    elif current_model.lower() == "gemini/gemini-3.8-flash":
-        for opt in options:
-            if opt.get("id") == "gemini/gemini-3.8-flash":
-                opt["default_effort"] = "low"
+                opt["default_effort"] = target_eff
                 break
 
     chosen = interactive_select(
@@ -110,10 +114,14 @@ def _pick_orchestrator_role_model(agent: Agent, role: str) -> str | None:
         console.print(f"[dim]Keeping {role} model:[/dim] [cyan]{current_model}[/cyan]\n")
         return None
 
-    model_id = _apply_role_effort(chosen["id"], chosen.get("selected_effort"))
-    kwargs = {"planner_model": model_id} if role == "planner" else {"executor_model": model_id}
+    model_id, role_effort = _apply_role_effort(chosen["id"], chosen.get("selected_effort"))
+    if role == "planner":
+        kwargs = {"planner_model": model_id, "planner_effort": role_effort}
+    else:
+        kwargs = {"executor_model": model_id, "executor_effort": role_effort}
     agent.router.set_orchestrator_models(**kwargs)
-    console.print(f"[bold green]✔ Orchestrator {role.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]\n")
+    eff_badge = f" [bold yellow][Effort: {role_effort.upper()}][/bold yellow]" if role_effort else ""
+    console.print(f"[bold green]✔ Orchestrator {role.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]{eff_badge}\n")
     return model_id
 
 
@@ -298,8 +306,10 @@ def make_toolbar(agent: Agent):
             )
             if is_orch:
                 mode_name = "orch"
-                p_short = agent.format_model_label(getattr(agent.router, "planner_model", "gemini/gemini-3.8-flash-high"), is_auto=True)
-                e_short = agent.format_model_label(getattr(agent.router, "executor_model", "openai/gpt-oss-120b"), is_auto=True)
+                p_eff = agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None
+                e_eff = agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None
+                p_short = agent.format_model_label(getattr(agent.router, "planner_model", "gemini/gemini-3.8-flash-high"), is_auto=True, effort=p_eff)
+                e_short = agent.format_model_label(getattr(agent.router, "executor_model", "openai/gpt-oss-120b"), is_auto=True, effort=e_eff)
                 shown_model = f"P:{p_short} / E:{e_short}"
             else:
                 mode_name = "manual"
@@ -374,14 +384,29 @@ def resolve_model_argument(arg: str, allow_orchestrator: bool = True) -> str:
         return "orchestrator"
 
     active_models = (
-        get_active_available_models()
+        get_active_available_models(discover_local=False)
         if allow_orchestrator
         else get_selectable_role_models(discover_local=False)
     )
-    # 1. Match by number [1-N] among active models first
-    for m in active_models:
-        if m["num"] == arg_clean:
-            return m["id"]
+    # 1. Numeric selection MUST resolve strictly by numbered index (including live local models)
+    if arg_clean.isdigit():
+        for m in active_models:
+            if m["num"] == arg_clean:
+                return m["id"]
+        full_models = (
+            get_active_available_models(discover_local=True)
+            if allow_orchestrator
+            else get_selectable_role_models(discover_local=True)
+        )
+        for m in full_models:
+            if m["num"] == arg_clean:
+                return m["id"]
+        raise ValueError(f"Invalid model number '{arg_clean}'. Valid range: 1-{len(full_models)}.")
+
+    if arg_clean in ("low", "medium", "xhigh", "max"):
+        raise ValueError(
+            f"'{arg_clean}' is a reasoning effort level, not a model ID. Specify a model first (e.g. 'gemini {arg_clean}')."
+        )
 
     # 2. Match exact ID in active models or available models
     for m in active_models:
@@ -808,14 +833,18 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
         rest = parts[1].strip() if len(parts) > 1 else ""
         if not sub:
             warnings_block = ""
-            non_local_warns = getattr(agent.router, "non_local_warnings", []) or []
-            if non_local_warns:
-                warnings_block = "\n" + "\n".join(f"[bold yellow]⚠️  {w}[/bold yellow]" for w in non_local_warns) + "\n"
+            all_warns = list(getattr(agent.router, "non_local_warnings", []) or []) + list(getattr(agent.router, "config_warnings", []) or [])
+            if all_warns:
+                warnings_block = "\n" + "\n".join(f"[bold yellow]⚠️  {w}[/bold yellow]" for w in all_warns) + "\n"
+            p_eff = agent.router.get_role_effort("planner") if hasattr(agent.router, "get_role_effort") else None
+            e_eff = agent.router.get_role_effort("executor") if hasattr(agent.router, "get_role_effort") else None
+            p_eff_str = f" [{p_eff}]" if p_eff and "gemini" in agent.router.planner_model.lower() else ""
+            e_eff_str = f" [{e_eff}]" if e_eff and "gemini" in agent.router.executor_model.lower() else ""
             console.print(Panel(
                 f"[bold white]Mode:[/] [cyan]{agent.router.current_model}[/cyan]\n"
-                f"[bold white]Planner (read-only):[/] [green]{agent.router.planner_model}[/green]\n"
+                f"[bold white]Planner (read-only):[/] [green]{agent.router.planner_model}{p_eff_str}[/green]\n"
                 f"[bold white]Planner Fallbacks:[/] [dim]{', '.join(agent.router.planner_fallbacks) or '(none)'}[/dim]\n"
-                f"[bold white]Executor (coder):[/] [yellow]{agent.router.executor_model}[/yellow]\n"
+                f"[bold white]Executor (coder):[/] [yellow]{agent.router.executor_model}{e_eff_str}[/yellow]\n"
                 f"[bold white]Executor Fallbacks:[/] [dim]{', '.join(agent.router.executor_fallbacks) or '(none)'}[/dim]\n"
                 f"{warnings_block}\n"
                 f"[dim]Usage:\n"
@@ -839,14 +868,22 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             if not rest:
                 _pick_orchestrator_role_model(agent, sub)
             else:
-                model_id, effort = parse_model_and_effort(rest, allow_orchestrator=False)
+                try:
+                    model_id, effort = parse_model_and_effort(rest, allow_orchestrator=False)
+                except ValueError as e:
+                    console.print(f"[bold red]{e}[/bold red]\n")
+                    return False
                 if model_id == "orchestrator":
                     console.print(f"[bold red]Cannot assign 'orchestrator' as a {sub} model. Choose a concrete model.[/bold red]\n")
                 else:
-                    model_id = _apply_role_effort(model_id, effort)
-                    kwargs = {"planner_model": model_id} if sub == "planner" else {"executor_model": model_id}
+                    model_id, role_effort = _apply_role_effort(model_id, effort)
+                    if sub == "planner":
+                        kwargs = {"planner_model": model_id, "planner_effort": role_effort}
+                    else:
+                        kwargs = {"executor_model": model_id, "executor_effort": role_effort}
                     agent.router.set_orchestrator_models(**kwargs)
-                    console.print(f"[bold green]✔ Orchestrator {sub.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]\n")
+                    eff_badge = f" [bold yellow][Effort: {role_effort.upper()}][/bold yellow]" if role_effort else ""
+                    console.print(f"[bold green]✔ Orchestrator {sub.capitalize()} set to:[/bold green] [cyan]{model_id}[/cyan]{eff_badge}\n")
         elif sub == "fallback":
             fb_parts = rest.split(maxsplit=1)
             if len(fb_parts) < 2 or fb_parts[0].lower() not in ("planner", "executor"):
@@ -861,7 +898,11 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
                     for x in raw_list.split(","):
                         if not x.strip():
                             continue
-                        resolved_fb = resolve_model_argument(x.strip(), allow_orchestrator=False)
+                        try:
+                            resolved_fb = resolve_model_argument(x.strip(), allow_orchestrator=False)
+                        except ValueError as e:
+                            console.print(f"[yellow]Skipping invalid fallback for {role_name}: {e}[/yellow]")
+                            continue
                         if resolved_fb == "orchestrator":
                             console.print(f"[yellow]Skipping invalid fallback 'orchestrator' for {role_name}.[/yellow]")
                             continue
@@ -949,7 +990,11 @@ def handle_slash_command(cmd_str: str, agent: Agent) -> bool:
             model_arg = chosen["id"]
             effort = chosen.get("selected_effort")
         else:
-            model_arg, effort = parse_model_and_effort(arg)
+            try:
+                model_arg, effort = parse_model_and_effort(arg)
+            except ValueError as e:
+                console.print(f"[bold red]{e}[/bold red]\n")
+                return False
 
         agent.router.set_model(model_arg, effort=effort)
         agent.last_resolved_model = None if model_arg in ("auto", "orchestrator") else model_arg
@@ -1342,7 +1387,7 @@ def main():
     reload_api_keys(workspace=args.workspace)
     approval_mode = "auto" if args.auto_approve else "strict" if args.strict else "smart"
     router = LLMRouter(current_model=args.model, planner_model=args.planner, executor_model=args.executor)
-    for warn in getattr(router, "non_local_warnings", []) or []:
+    for warn in list(getattr(router, "non_local_warnings", []) or []) + list(getattr(router, "config_warnings", []) or []):
         console.print(f"[bold yellow]⚠️  {warn}[/bold yellow]")
     if args.effort:
         router.set_model(args.model, effort=args.effort)

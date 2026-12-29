@@ -9,6 +9,9 @@ from agx.config import (
     LOG_FILE,
     VERIFIED_CODING_MODELS,
     DEFAULT_MODEL,
+    META_MODEL_MODES,
+    SUPPORTED_EFFORTS,
+    get_default_role_models,
     normalize_model_mode,
     load_orchestrator_config,
     save_orchestrator_config,
@@ -16,6 +19,8 @@ from agx.config import (
     get_local_timeout,
     is_loopback_url,
 )
+
+_UNSET = object()
 from agx.usage import TRACKER
 from agx.ui import sanitize_surrogates
 
@@ -109,18 +114,82 @@ class LLMRouter:
         executor_model: Optional[str] = None,
         planner_fallbacks: Optional[List[str]] = None,
         executor_fallbacks: Optional[List[str]] = None,
+        planner_effort: Optional[str] = None,
+        executor_effort: Optional[str] = None,
     ):
         self.current_model = normalize_model_mode(current_model)
         self.current_effort: Optional[str] = None
         self.pinned_effort: Optional[str] = None
+        self.config_warnings: List[str] = []
         orch_cfg = load_orchestrator_config()
-        self.planner_model: str = (planner_model or orch_cfg["planner_model"]).strip()
-        self.executor_model: str = (executor_model or orch_cfg["executor_model"]).strip()
-        self.planner_fallbacks: List[str] = list(planner_fallbacks) if planner_fallbacks is not None else list(orch_cfg["planner_fallbacks"])
-        self.executor_fallbacks: List[str] = list(executor_fallbacks) if executor_fallbacks is not None else list(orch_cfg["executor_fallbacks"])
+        default_planner, default_executor = get_default_role_models()
+
+        raw_planner = (planner_model if planner_model is not None else orch_cfg["planner_model"]).strip()
+        if not raw_planner or raw_planner.lower() in META_MODEL_MODES:
+            warn_msg = f"Invalid planner model '{raw_planner}' ignored; falling back to default '{default_planner}'."
+            logger.warning(warn_msg)
+            self.config_warnings.append(warn_msg)
+            self.planner_model = default_planner
+        else:
+            self.planner_model = raw_planner
+
+        raw_executor = (executor_model if executor_model is not None else orch_cfg["executor_model"]).strip()
+        if not raw_executor or raw_executor.lower() in META_MODEL_MODES:
+            warn_msg = f"Invalid executor model '{raw_executor}' ignored; falling back to default '{default_executor}'."
+            logger.warning(warn_msg)
+            self.config_warnings.append(warn_msg)
+            self.executor_model = default_executor
+        else:
+            self.executor_model = raw_executor
+
+        raw_p_fbs = list(planner_fallbacks) if planner_fallbacks is not None else list(orch_cfg["planner_fallbacks"])
+        self.planner_fallbacks = []
+        for m in raw_p_fbs:
+            ms = str(m).strip()
+            if not ms:
+                continue
+            if ms.lower() in META_MODEL_MODES:
+                warn_msg = f"Ignored invalid meta-mode fallback '{ms}' for planner."
+                logger.warning(warn_msg)
+                self.config_warnings.append(warn_msg)
+                continue
+            self.planner_fallbacks.append(ms)
+
+        raw_e_fbs = list(executor_fallbacks) if executor_fallbacks is not None else list(orch_cfg["executor_fallbacks"])
+        self.executor_fallbacks = []
+        for m in raw_e_fbs:
+            ms = str(m).strip()
+            if not ms:
+                continue
+            if ms.lower() in META_MODEL_MODES:
+                warn_msg = f"Ignored invalid meta-mode fallback '{ms}' for executor."
+                logger.warning(warn_msg)
+                self.config_warnings.append(warn_msg)
+                continue
+            self.executor_fallbacks.append(ms)
+
+        raw_p_eff = planner_effort if planner_effort is not None else orch_cfg.get("planner_effort")
+        raw_e_eff = executor_effort if executor_effort is not None else orch_cfg.get("executor_effort")
+        self.planner_effort: Optional[str] = (
+            raw_p_eff.strip().lower()
+            if isinstance(raw_p_eff, str) and raw_p_eff.strip().lower() in SUPPORTED_EFFORTS
+            else ("high" if self.planner_model.lower().endswith("-high") else None)
+        )
+        self.executor_effort: Optional[str] = (
+            raw_e_eff.strip().lower()
+            if isinstance(raw_e_eff, str) and raw_e_eff.strip().lower() in SUPPORTED_EFFORTS
+            else ("high" if self.executor_model.lower().endswith("-high") else None)
+        )
+
         self.clients: Dict[str, OpenAI] = {}
         self.non_local_warnings: List[str] = []
         self._init_clients()
+
+    def get_role_effort(self, role: str) -> Optional[str]:
+        r = (role or "executor").lower().strip()
+        if r == "planner":
+            return self.planner_effort or ("high" if self.planner_model.lower().endswith("-high") else None)
+        return self.executor_effort or ("high" if self.executor_model.lower().endswith("-high") else None)
 
     def is_orchestrator_mode(self) -> bool:
         return self.current_model == "orchestrator"
@@ -131,38 +200,59 @@ class LLMRouter:
         executor_model: Optional[str] = None,
         planner_fallbacks: Optional[List[str]] = None,
         executor_fallbacks: Optional[List[str]] = None,
+        planner_effort: Any = _UNSET,
+        executor_effort: Any = _UNSET,
         persist: bool = True,
     ) -> Dict[str, Any]:
-        meta_modes = {"orchestrator", "orch", "auto", "smart", "hybrid"}
         if planner_model is not None and planner_model.strip():
             cleaned = planner_model.strip()
-            if cleaned.lower() in meta_modes:
+            if cleaned.lower() in META_MODEL_MODES:
                 raise ValueError(
                     "Cannot assign meta mode 'orchestrator' as a Planner/Executor model; choose a concrete model ID."
                 )
             self.planner_model = cleaned
+            if planner_effort is _UNSET:
+                self.planner_effort = "high" if cleaned.lower().endswith("-high") else None
         if executor_model is not None and executor_model.strip():
             cleaned = executor_model.strip()
-            if cleaned.lower() in meta_modes:
+            if cleaned.lower() in META_MODEL_MODES:
                 raise ValueError(
                     "Cannot assign meta mode 'orchestrator' as a Planner/Executor model; choose a concrete model ID."
                 )
             self.executor_model = cleaned
+            if executor_effort is _UNSET:
+                self.executor_effort = "high" if cleaned.lower().endswith("-high") else None
+        if planner_effort is not _UNSET:
+            if planner_effort is None:
+                self.planner_effort = None
+            elif isinstance(planner_effort, str) and planner_effort.strip().lower() in SUPPORTED_EFFORTS:
+                self.planner_effort = planner_effort.strip().lower()
+            else:
+                raise ValueError(f"Unsupported effort '{planner_effort}'. Choose one of: {', '.join(SUPPORTED_EFFORTS)}.")
+        if executor_effort is not _UNSET:
+            if executor_effort is None:
+                self.executor_effort = None
+            elif isinstance(executor_effort, str) and executor_effort.strip().lower() in SUPPORTED_EFFORTS:
+                self.executor_effort = executor_effort.strip().lower()
+            else:
+                raise ValueError(f"Unsupported effort '{executor_effort}'. Choose one of: {', '.join(SUPPORTED_EFFORTS)}.")
         if planner_fallbacks is not None:
             self.planner_fallbacks = [
                 str(m).strip()
                 for m in planner_fallbacks
-                if str(m).strip() and str(m).strip().lower() not in meta_modes
+                if str(m).strip() and str(m).strip().lower() not in META_MODEL_MODES
             ]
         if executor_fallbacks is not None:
             self.executor_fallbacks = [
                 str(m).strip()
                 for m in executor_fallbacks
-                if str(m).strip() and str(m).strip().lower() not in meta_modes
+                if str(m).strip() and str(m).strip().lower() not in META_MODEL_MODES
             ]
         cfg = {
             "planner_model": self.planner_model,
             "executor_model": self.executor_model,
+            "planner_effort": self.planner_effort,
+            "executor_effort": self.executor_effort,
             "planner_fallbacks": self.planner_fallbacks,
             "executor_fallbacks": self.executor_fallbacks,
         }
@@ -301,6 +391,7 @@ class LLMRouter:
         on_tool_delta: Optional[Callable[[str, str, str], None]] = None,
         model_override: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
+        effort_override: Optional[str] = None,
         should_cancel: Optional[Callable[[], bool]] = None
     ) -> Tuple[str, str, List[Dict[str, Any]], str]:
         tools_tokens = (len(json.dumps(tools)) // 4) if tools else 0
@@ -322,7 +413,10 @@ class LLMRouter:
             primary_model = candidate_models[0]
             route_reason = f"Orchestrator Executor ({primary_model})"
             pinned_effort = getattr(self, "pinned_effort", None)
-            if pinned_effort:
+            role_effort = self.get_role_effort("executor")
+            if role_effort:
+                self.current_effort = role_effort
+            elif pinned_effort:
                 self.current_effort = pinned_effort
             elif "high" in primary_model.lower():
                 self.current_effort = "high"
@@ -416,10 +510,10 @@ class LLMRouter:
                     "stream": True
                 }
                 if provider == "gemini":
-                    if model_id.lower().endswith("-high"):
+                    if effort_override:
+                        raw_effort = effort_override.lower().strip()
+                    elif model_id.lower().endswith("-high"):
                         raw_effort = "high"
-                    elif model_override is not None:
-                        raw_effort = "low"
                     else:
                         raw_effort = self.current_effort or "low"
                     # Map extended effort levels cleanly if Gemini OpenAI endpoint expects low/medium/high

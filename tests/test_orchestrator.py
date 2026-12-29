@@ -739,6 +739,195 @@ class TestOrchestratorMode(unittest.TestCase):
         self.assertEqual(len(comp_lines), 1)
         self.assertEqual(len(comp_lines[0]), 100)
 
+    def test_issue12_prompt_numeric_completion_enter_selects_exact_index(self):
+        import asyncio
+        from prompt_toolkit.buffer import CompletionState
+        from prompt_toolkit.document import Document
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+        from agx.ui import AGXCompleter, create_prompt_session
+
+        sample_models = [
+            {"num": "1", "id": "orchestrator", "name": "orchestrator", "provider": "ORCHESTRATOR", "params": "Dual", "desc": "Dual"},
+            {"num": "2", "id": "openai/gpt-oss-120b", "name": "Groq LPU (gpt-oss-120b)", "provider": "GROQ", "params": "120B", "desc": "Fast"},
+            {"num": "3", "id": "nvidia/nemotron-3-ultra-550b-a55b", "name": "Nvidia NIM (nemotron-550b)", "provider": "NVIDIA", "params": "550B", "desc": "Deep"},
+            {"num": "4", "id": "qwen/qwen3.8-27b", "name": "Groq LPU (qwen-27b)", "provider": "GROQ", "params": "27B", "desc": "Fast"},
+            {"num": "5", "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "name": "Nvidia NIM (nemotron-30b)", "provider": "NVIDIA", "params": "30B", "desc": "Fast"},
+            {"num": "6", "id": "gemini/gemini-3.8-flash", "name": "Google Gemini 3.8 Flash", "provider": "GEMINI", "params": "Flash", "desc": "1M"},
+        ]
+
+        session = create_prompt_session(workspace=str(self.tmp_path), input=DummyInput(), output=DummyOutput())
+        on_enter = next(
+            b.handler
+            for r in session.app.key_bindings.registries
+            for b in r.bindings
+            if getattr(b.handler, "__name__", "") == "on_enter"
+        )
+        completer = AGXCompleter(workspace=str(self.tmp_path))
+
+        def _simulate_enter(text: str) -> str:
+            session.default_buffer.reset(document=Document(text, cursor_position=len(text)))
+            comps = list(completer.get_completions(session.default_buffer.document, MagicMock()))
+            session.default_buffer.complete_state = (
+                CompletionState(session.default_buffer.document, completions=comps) if comps else None
+            )
+            event = MagicMock()
+            event.current_buffer = session.default_buffer
+            with patch.object(session.default_buffer, "validate_and_handle"):
+                on_enter(event)
+            return session.default_buffer.text
+
+        async def _run():
+            with patch("agx.ui.get_active_available_models", return_value=sample_models):
+                self.assertEqual(
+                    _simulate_enter("/orchestrator planner 2"),
+                    "/orchestrator planner nvidia/nemotron-3-ultra-550b-a55b",
+                )
+                self.assertEqual(
+                    _simulate_enter("/orchestrator planner 5"),
+                    "/orchestrator planner gemini/gemini-3.8-flash",
+                )
+                self.assertEqual(
+                    _simulate_enter("/model 2"),
+                    "/model openai/gpt-oss-120b",
+                )
+                # Out-of-range index must NOT auto-accept a wrong model
+                self.assertEqual(_simulate_enter("/orchestrator planner 99"), "/orchestrator planner 99")
+
+        asyncio.run(_run())
+
+    def test_issue12_local_model_number_resolution_and_invalid_numeric_or_effort(self):
+        cfg_file = self.tmp_path / "orchestrator.json"
+        fake_keys = {
+            "GROQ_API_KEY": "gsk_test",
+            "NVIDIA_API_KEY": "nv_test",
+            "GEMINI_API_KEY": "gem_test",
+            "OLLAMA_BASE_URL": "http://localhost:11434/v1",
+        }
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file), \
+             patch("agx.config.load_api_keys", return_value=fake_keys), \
+             patch("agx.config.discover_local_models", side_effect=lambda prov, timeout=0.8: ["ollama/llama9"] if prov == "ollama" else []):
+            from agx.cli import get_selectable_role_models
+            role_models = get_selectable_role_models(discover_local=True)
+            local_entry = next(m for m in role_models if m["id"] == "ollama/llama9")
+            local_num = local_entry["num"]
+
+            # Must resolve to the exact local model, never to Gemini via digit substring
+            self.assertEqual(resolve_model_argument(local_num, allow_orchestrator=False), "ollama/llama9")
+
+            router = LLMRouter(
+                current_model="orchestrator",
+                planner_model="gemini/gemini-3.8-flash-high",
+                executor_model="openai/gpt-oss-120b",
+            )
+            agent = Agent(router=router, workspace=str(self.tmp_path))
+            handle_slash_command(f"/orchestrator planner {local_num}", agent)
+            self.assertEqual(agent.router.planner_model, "ollama/llama9")
+
+            # Out-of-range numbers and bare effort keywords must raise ValueError
+            with self.assertRaises(ValueError):
+                resolve_model_argument("99", allow_orchestrator=False)
+            with self.assertRaises(ValueError):
+                resolve_model_argument("medium", allow_orchestrator=False)
+
+            handle_slash_command("/orchestrator planner 99", agent)
+            self.assertEqual(agent.router.planner_model, "ollama/llama9")
+            handle_slash_command("/orchestrator planner medium", agent)
+            self.assertEqual(agent.router.planner_model, "ollama/llama9")
+
+            agent.router.set_model("openai/gpt-oss-120b")
+            handle_slash_command("/model 99", agent)
+            self.assertEqual(agent.router.current_model, "openai/gpt-oss-120b")
+            handle_slash_command("/model medium", agent)
+            self.assertEqual(agent.router.current_model, "openai/gpt-oss-120b")
+
+    def test_issue12_effort_preserved_in_subagent_and_orchestrator_medium(self):
+        from agx.subagent import run_subagent
+
+        cfg_file = self.tmp_path / "orchestrator.json"
+        captured_kwargs = []
+
+        def _fake_create(**kwargs):
+            captured_kwargs.append(kwargs)
+            ch = MagicMock()
+            ch.choices = [MagicMock()]
+            ch.choices[0].delta.content = '<PLAN_JSON>{"summary":"ok","steps":[{"id":1,"title":"s","files":[],"instructions":"i","acceptance":"a"}],"verify_commands":[]}</PLAN_JSON>'
+            ch.choices[0].delta.reasoning_content = None
+            ch.choices[0].delta.tool_calls = None
+            raw = MagicMock()
+            raw.headers = {}
+            raw.parse.return_value = [ch]
+            return raw
+
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file), \
+             patch("agx.config.load_api_keys", return_value={"GEMINI_API_KEY": "gem_test"}):
+            # 1. Subagent preserves user's medium effort on Gemini
+            router_sub = LLMRouter(current_model="gemini/gemini-3.8-flash")
+            router_sub.set_model("gemini/gemini-3.8-flash", effort="medium")
+            mock_gem = MagicMock()
+            mock_gem.chat.completions.with_raw_response.create.side_effect = _fake_create
+            router_sub.clients["gemini"] = mock_gem
+
+            run_subagent("audit large codebase", router=router_sub, workspace=str(self.tmp_path))
+            self.assertTrue(captured_kwargs)
+            self.assertEqual(captured_kwargs[-1]["reasoning_effort"], "medium")
+
+            # 2. Orchestrator persists and sends per-role medium effort
+            captured_kwargs.clear()
+            router = LLMRouter(
+                current_model="orchestrator",
+                planner_model="openai/gpt-oss-120b",
+                executor_model="openai/gpt-oss-120b",
+            )
+            router.clients["gemini"] = mock_gem
+            agent = Agent(router=router, workspace=str(self.tmp_path))
+            handle_slash_command("/orchestrator planner gemini medium", agent)
+
+            self.assertEqual(agent.router.planner_model, "gemini/gemini-3.8-flash")
+            self.assertEqual(agent.router.planner_effort, "medium")
+            saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["planner_effort"], "medium")
+
+            tb_plain = make_toolbar(agent)().value
+            self.assertIn("[MEDIUM]", tb_plain)
+
+            orch = Orchestrator(router=agent.router, workspace=str(self.tmp_path), plans_dir=self.tmp_path / "plans")
+            orch.plan_phase("plan something")
+            self.assertTrue(captured_kwargs)
+            self.assertEqual(captured_kwargs[-1]["reasoning_effort"], "medium")
+
+            # Switching planner to non-Gemini clears planner_effort
+            handle_slash_command("/orchestrator planner openai/gpt-oss-120b", agent)
+            self.assertIsNone(agent.router.planner_effort)
+
+    def test_issue12_startup_meta_mode_guard_warns_and_falls_back(self):
+        cfg_file = self.tmp_path / "orchestrator.json"
+        cfg_file.write_text(
+            json.dumps({
+                "planner_model": "orchestrator",
+                "executor_model": "auto",
+                "planner_fallbacks": ["orchestrator", "openai/gpt-oss-120b"],
+                "executor_fallbacks": ["hybrid"],
+            }),
+            encoding="utf-8",
+        )
+        with patch("agx.config.CONFIG_DIR", self.tmp_path), \
+             patch("agx.config.ORCHESTRATOR_CONFIG_FILE", cfg_file):
+            # Explicit CLI args like --planner orchestrator must warn & fall back, never crash
+            router_arg = LLMRouter(current_model="orchestrator", planner_model="orchestrator", executor_model="auto")
+            self.assertNotIn(router_arg.planner_model.lower(), config.META_MODEL_MODES)
+            self.assertNotIn(router_arg.executor_model.lower(), config.META_MODEL_MODES)
+            self.assertTrue(len(router_arg.config_warnings) >= 2)
+
+            # Corrupted orchestrator.json loads clean defaults and strips meta fallbacks
+            loaded_cfg = config.load_orchestrator_config()
+            self.assertNotIn(loaded_cfg["planner_model"].lower(), config.META_MODEL_MODES)
+            self.assertNotIn(loaded_cfg["executor_model"].lower(), config.META_MODEL_MODES)
+            self.assertEqual(loaded_cfg["planner_fallbacks"], ["openai/gpt-oss-120b"])
+            self.assertEqual(loaded_cfg["executor_fallbacks"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

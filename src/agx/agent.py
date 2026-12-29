@@ -190,10 +190,10 @@ class Agent:
         """Returns list of all queued prompt strings."""
         return list(self.prompt_queue)
 
-    def format_model_label(self, model_id: str, is_auto: bool = False) -> str:
+    def format_model_label(self, model_id: str, is_auto: bool = False, effort: Optional[str] = None) -> str:
         provider = self.router.get_provider_for_model(model_id)
-        effort = getattr(self.router, "current_effort", None)
-        effort_tag = f" [{effort.upper()}]" if effort and provider == "gemini" else ""
+        eff = effort if effort is not None else getattr(self.router, "current_effort", None)
+        effort_tag = f" [{eff.upper()}]" if eff and provider == "gemini" else ""
 
         if provider == "groq":
             if "120b" in model_id.lower() or "gpt-oss" in model_id.lower():
@@ -242,8 +242,10 @@ class Agent:
     def get_model_display_name(self) -> str:
         model_id = self.router.current_model
         if hasattr(self.router, "is_orchestrator_mode") and self.router.is_orchestrator_mode():
-            p_label = self.format_model_label(self.router.planner_model, is_auto=True)
-            e_label = self.format_model_label(self.router.executor_model, is_auto=True)
+            p_eff = self.router.get_role_effort("planner") if hasattr(self.router, "get_role_effort") else None
+            e_eff = self.router.get_role_effort("executor") if hasattr(self.router, "get_role_effort") else None
+            p_label = self.format_model_label(self.router.planner_model, is_auto=True, effort=p_eff)
+            e_label = self.format_model_label(self.router.executor_model, is_auto=True, effort=e_eff)
             return f"orchestrator (P: {p_label} | E: {e_label})"
         if model_id == "auto":
             active_id = getattr(self, "last_resolved_model", None) or "openai/gpt-oss-120b"

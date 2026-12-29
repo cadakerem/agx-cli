@@ -431,6 +431,7 @@ class Orchestrator:
                 meta["status"] = "cancelled"
                 return "", meta
 
+            role_effort = self.router.get_role_effort(role) if hasattr(self.router, "get_role_effort") else None
             content, reasoning, tool_calls, _used = self.router.stream_completion(
                 messages=messages,
                 tools=schemas,
@@ -440,6 +441,7 @@ class Orchestrator:
                 on_tool_delta=on_tool_delta,
                 model_override=primary_model,
                 fallback_models=fallbacks,
+                effort_override=role_effort,
                 should_cancel=self._cancelled,
             )
 
